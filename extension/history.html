@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Twitter Stream Forwarder — 后端存档</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        background: #f7f9f9;
+        color: #0f1419;
+      }
+      header {
+        padding: 20px 24px 16px;
+        background: #fff;
+        border-bottom: 1px solid #e1e8ed;
+        box-shadow: 0 4px 12px rgba(15, 20, 25, 0.08);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        position: sticky;
+        top: 0;
+        z-index: 15;
+      }
+      .header-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .header-actions {
+        display: inline-flex;
+        gap: 8px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.4rem;
+      }
+      button {
+        border: none;
+        border-radius: 999px;
+        padding: 10px 18px;
+        font-size: 0.95rem;
+        cursor: pointer;
+        background: #1d9bf0;
+        color: #fff;
+      }
+      button.secondary {
+        background: #e1e8ed;
+        color: #0f1419;
+      }
+      button.danger {
+        background: #f4212e;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .limit-control {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.9rem;
+        color: #536471;
+      }
+      .limit-control input {
+        width: 72px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        font-size: 0.9rem;
+      }
+      .search-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .search-bar input {
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        font-size: 0.85rem;
+        flex: 1;
+        min-width: 140px;
+      }
+      .search-bar button {
+        padding: 7px 14px;
+        font-size: 0.85rem;
+      }
+      main {
+        padding: 20px 24px 120px;
+      }
+      .status {
+        margin-bottom: 16px;
+        font-size: 0.9rem;
+        color: #536471;
+      }
+      .status.error {
+        color: #f4212e;
+      }
+      .record-list {
+        display: grid;
+        gap: 12px;
+      }
+      .record {
+        background: #fff;
+        border: 1px solid #e1e8ed;
+        border-radius: 12px;
+        padding: 12px 16px 12px;
+        padding-top: 32px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        position: relative;
+      }
+      .record header {
+        position: absolute;
+        top: 8px;
+        right: 12px;
+        padding: 0;
+        border: none;
+        background: none;
+      }
+      .record-title {
+        font-size: 1rem;
+        font-weight: 600;
+        word-break: break-all;
+      }
+      .record-meta {
+        font-size: 0.8rem;
+        color: #536471;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .author-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: #0f1419;
+        color: #fff;
+        font-size: 0.75rem;
+      }
+      .author-handle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: #e1e8ed;
+        color: #0f1419;
+        font-size: 0.75rem;
+      }
+      .record-body {
+        font-size: 0.95rem;
+        white-space: pre-wrap;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .record-translation {
+        background: #eef6ff;
+        border-radius: 10px;
+        padding: 10px 12px;
+        color: #0f1419;
+        font-size: 0.92rem;
+        border: 1px solid rgba(29, 155, 240, 0.2);
+      }
+      .record-body-html {
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: #f1f5f9;
+        color: #0f1419;
+        white-space: normal;
+        max-height: 200px;
+        overflow: hidden;
+        position: relative;
+      }
+      .record-body-html img,
+      .record-body-html svg,
+      .record-body-html span[role='img'],
+      .record-body-html span.emoji,
+      .record-body-html img.emoji {
+        max-height: 20px;
+        max-width: 20px;
+        vertical-align: middle;
+      }
+      .record-body-html.expanded {
+        max-height: none;
+      }
+      .record-body-html::after {
+        content: '';
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 48px;
+        background: linear-gradient(180deg, rgba(241, 245, 249, 0) 0%, #f1f5f9 100%);
+        pointer-events: none;
+        opacity: 1;
+        transition: opacity 0.2s ease;
+      }
+      .record-body-html.expanded::after {
+        opacity: 0;
+      }
+      .toggle-html {
+        border: none;
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 0.8rem;
+        cursor: pointer;
+        background: #1d9bf0;
+        color: #fff;
+      }
+      .record-body-text {
+        color: #536471;
+      }
+      .record-actions {
+        display: flex;
+        gap: 4px;
+        align-items: center;
+        justify-content: flex-end;
+        min-height: 0;
+      }
+      .record-actions button {
+        padding: 3px 8px;
+        font-size: 0.7rem;
+        border-radius: 12px;
+        line-height: 1;
+        min-height: 0;
+      }
+      .record-actions .toggle-html {
+        border-radius: 999px;
+      }
+      .record-actions a {
+        font-size: 0.75rem;
+        color: #1d9bf0;
+      }
+      .empty {
+        text-align: center;
+        padding: 40px 16px;
+        color: #536471;
+        font-size: 0.95rem;
+      }
+      a {
+        color: #1d9bf0;
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      .pager-bar {
+        position: fixed;
+        inset: auto 0 0 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+        align-items: center;
+        padding: 12px 20px;
+        background: #fff;
+        border-top: 1px solid #e1e8ed;
+        box-shadow: 0 -4px 12px rgba(15, 20, 25, 0.08);
+        z-index: 10;
+      }
+      .pager-bar .summary {
+        font-size: 0.85rem;
+        color: #536471;
+        text-align: center;
+      }
+      .pager {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      @media (max-width: 640px) {
+        .pager-bar {
+          grid-template-columns: minmax(0, 1fr);
+          justify-items: stretch;
+        }
+        .pager {
+          justify-content: center;
+        }
+        .header-top {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .header-actions {
+          justify-content: center;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #15202b;
+          color: #e7e9ea;
+        }
+        header {
+          background: #1c2732;
+          border-bottom-color: #38444d;
+          box-shadow: 0 4px 12px rgba(14, 23, 32, 0.7);
+        }
+        .record {
+          background: #1c2732;
+          border-color: #38444d;
+        }
+        .record-body-html {
+          background: #24303c;
+          color: #e7e9ea;
+        }
+        .empty {
+          color: #8899a6;
+        }
+        button.secondary {
+          background: #38444d;
+          color: #e7e9ea;
+        }
+        .record-translation {
+          background: #1c2732;
+          border-color: #1d9bf0;
+          color: #e7e9ea;
+        }
+        .search-bar input {
+          background: #1c2732;
+          border-color: #38444d;
+          color: #e7e9ea;
+        }
+        .search-bar input::placeholder {
+          color: #8899a6;
+        }
+        .pager-bar {
+          background: #15202b;
+          border-top-color: #38444d;
+          box-shadow: 0 -4px 12px rgba(14, 23, 32, 0.7);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="header-top">
+        <h1>后端存档</h1>
+        <div class="header-actions">
+          <button id="refreshBtn">刷新</button>
+          <button id="optionsBtn" class="secondary">打开设置</button>
+        </div>
+      </div>
+      <div class="search-bar">
+        <input id="usernameInput" type="text" placeholder="用户名（支持模糊匹配）" />
+        <input id="textInput" type="text" placeholder="正文关键字（模糊搜索）" />
+        <button id="searchBtn" class="secondary">搜索</button>
+        <button id="resetBtn" class="secondary">清除</button>
+      </div>
+    </header>
+    <main>
+      <div id="status" class="status">正在加载配置…</div>
+      <div id="list" class="record-list"></div>
+      <div id="empty" class="empty" hidden>暂无记录或未配置查询接口。</div>
+    </main>
+    <footer class="pager-bar">
+      <label class="limit-control" for="limitInput">
+        每页
+        <input type="number" id="limitInput" min="1" step="1" value="20" />
+      </label>
+      <div class="summary" id="pagerSummary">—</div>
+      <div class="pager">
+        <button id="prevBtn" class="secondary">上一页</button>
+        <button id="nextBtn" class="secondary">下一页</button>
+      </div>
+    </footer>
+    <script src="history.js"></script>
+  </body>
+</html>

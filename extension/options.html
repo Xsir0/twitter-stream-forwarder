@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Twitter Stream Forwarder Settings</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        margin: 24px;
+        color: #15202b;
+        background: #fff;
+      }
+      main {
+        max-width: 520px;
+      }
+      h1 {
+        font-size: 1.6rem;
+        margin-bottom: 1rem;
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        font-weight: 600;
+      }
+      fieldset {
+        border: 1px solid #e1e8ed;
+        border-radius: 12px;
+        padding: 1rem 1.2rem 1.2rem;
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+      }
+      legend {
+        font-size: 1rem;
+        font-weight: 600;
+        padding: 0 0.4rem;
+      }
+      input[type='url'],
+      input[type='number'] {
+        padding: 0.55rem 0.75rem;
+        font-size: 1rem;
+        border: 1px solid #cfd9de;
+        border-radius: 8px;
+      }
+      .checkbox-label {
+        flex-direction: row;
+        align-items: center;
+        gap: 0.6rem;
+        font-weight: 500;
+      }
+      .checkbox-label input[type='checkbox'] {
+        width: 1rem;
+        height: 1rem;
+      }
+      input[type='text'] {
+        padding: 0.55rem 0.75rem;
+        font-size: 1rem;
+        border: 1px solid #cfd9de;
+        border-radius: 8px;
+      }
+      input[type='number'] {
+        max-width: 160px;
+      }
+      button {
+        align-self: flex-start;
+        padding: 0.6rem 1.2rem;
+        background: #1d9bf0;
+        color: #fff;
+        border: none;
+        border-radius: 999px;
+        font-size: 0.95rem;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .note {
+        font-size: 0.85rem;
+        color: #536471;
+      }
+      #status {
+        font-size: 0.9rem;
+        color: #0f5132;
+      }
+      #status.error {
+        color: #842029;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Twitter Stream Forwarder</h1>
+      <p class="note">Configure where captured tweets are sent and how often.</p>
+      <form id="config-form">
+        <label class="checkbox-label">
+          <input type="checkbox" id="enableBackendPush" name="enableBackendPush" checked />
+          推送到后端（仅在已配置 API 基础地址时生效）
+        </label>
+        <label>
+          API 基础地址
+          <input type="url" id="apiBaseUrl" name="apiBaseUrl" placeholder="https://api.example.com/tsf" />
+          <span class="note">只需要域名或根路径。扩展会自动调用 <code>/ingest</code>、<code>/tweets</code>、<code>/ingest/tweets/{id}</code> 等固定后缀。</span>
+        </label>
+        <label>
+          本地最多保存条数
+          <input type="number" id="localTweetLimit" name="localTweetLimit" min="1" step="1" required />
+          <span class="note">关闭后端推送时，推文会仅保存到本地。超出上限后会自动删除最早记录。</span>
+        </label>
+        <label>
+          Batch Size
+          <input type="number" id="batchSize" name="batchSize" min="1" step="1" required />
+          <span class="note">Send the batch after collecting this many tweets.</span>
+        </label>
+        <label>
+          Flush Interval (ms)
+          <input type="number" id="flushIntervalMs" name="flushIntervalMs" min="1000" step="500" required />
+          <span class="note">Maximum wait time before sending a partial batch.</span>
+        </label>
+        <fieldset>
+          <legend>Translation Provider</legend>
+          <p class="note">Configure machine translation for tweet content. Token is stored securely on the backend.</p>
+          <label>
+            Supplier
+            <input type="text" id="translationSupplier" name="translationSupplier" placeholder="siliconflow" />
+          </label>
+          <label>
+            Provider Base URL
+            <input type="url" id="translationBaseUrl" name="translationBaseUrl" placeholder="https://api.siliconflow.cn/v1/chat/completions" />
+          </label>
+          <label>
+            Bearer Token
+            <input type="text" id="translationToken" name="translationToken" autocomplete="off" placeholder="Paste provider token" />
+            <span class="note" id="tokenStatus">Token 未设置。</span>
+          </label>
+        </fieldset>
+        <button type="submit">Save Settings</button>
+        <div id="status" role="status"></div>
+      </form>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

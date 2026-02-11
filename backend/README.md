@@ -1,0 +1,62 @@
+# Twitter 推文接收后端
+
+基于 FastAPI + SQLite 的简单后端服务，用于接收 Chrome 插件推送的推文批次数据并持久化保存。
+
+> 这是可选组件：前端扩展可以单独运行（仅本地缓存），只有在你需要服务端落库/查询/删除时才需要部署本后端。
+
+## 启动方式
+
+### 使用 Docker 一键部署
+
+```bash
+cd backend
+docker compose up --build -d
+```
+
+- 服务默认监听 `http://localhost:8000`。
+- SQLite 数据保存在 `backend/data/`，已绑定到容器内 `/app/data`，容器重启不会丢失。
+- 更新代码后重新运行 `docker compose up --build -d` 使镜像生效。
+
+### 本地运行（可选）
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+默认会在 `backend/data/ingest.db` 中创建 SQLite 数据库。若需修改端口或监听地址，可调整 `uvicorn` 启动参数，例如 `--host 0.0.0.0 --port 9000`。
+
+## 接口说明
+
+- `POST /ingest`
+  - 请求体：参照仓库根目录 `README.md` 中的推文批次格式。
+  - 功能：保存推文批次及其中的推文详情。
+  - 响应：`{"batchId": 1, "storedTweets": 3}`。
+
+- `DELETE /ingest/tweets/{id}`
+  - 功能：根据数据库中推文记录 ID 删除单条推文，并同步更新所属批次的计数。
+  - 响应：204 No Content；若记录不存在返回 404。
+
+- `GET /health`
+  - 功能：服务健康检查。
+
+- `GET /batches?limit=20&offset=0`
+  - 功能：分页返回最近的推文批次及推文详情。
+  - 查询参数：`limit`（1-100）、`offset`（>=0）。
+  - 响应：`{"total": 100, "limit": 20, "offset": 0, "items": [...]}`。
+
+- `GET /tweets?limit=20&offset=0`
+  - 功能：分页返回已存储的推文列表，并包含所属批次信息。
+  - 查询参数：`limit`（1-200）、`offset`（>=0）。
+  - 响应：`{"total": 250, "limit": 20, "offset": 0, "items": [...]}`。
+
+已默认开启跨域策略（`Allow-Origin: *`），便于浏览器扩展直接访问。生产环境请按需收紧配置。
+
+## 开发提示
+
+- 如需重新建表，可删除 `backend/data/ingest.db` 后重新启动服务。
+- 插件推送中未映射到结构化字段的数据会以 JSON 字符串形式存储（如媒体列表、被引用推文）。
+- 推送日志会写入 `backend/logs/ingest.log`（容器内 `/app/logs/ingest.log`），用于记录成功的推送与删除操作。

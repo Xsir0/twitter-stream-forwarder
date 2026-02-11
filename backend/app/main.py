@@ -1,0 +1,555 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone, timedelta
+from typing import Any
+
+import requests
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, inspect, text
+from sqlalchemy.orm import Session
+
+from . import models, schemas
+from .database import Base, engine, get_db
+from .logging_setup import get_logger
+
+# Ensure database tables are created on startup.
+Base.metadata.create_all(bind=engine)
+
+
+def _ensure_translated_text_column() -> None:
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("tweets")}
+    if "translated_text" in columns:
+        return
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE tweets ADD COLUMN translated_text TEXT"))
+
+
+_ensure_translated_text_column()
+
+app = FastAPI(title="Twitter Batch Receiver", version="0.1.0")
+
+logger = get_logger()
+
+DEFAULT_TRANSLATION_SUPPLIER = "siliconflow"
+DEFAULT_TRANSLATION_BASE_URL = "https://api.siliconflow.cn/v1/chat/completions"
+
+UTC_TZ = timezone.utc
+EAST8_TZ = timezone(timedelta(hours=8))
+
+
+def now_east8() -> datetime:
+    return datetime.now(EAST8_TZ)
+
+
+def _to_east8(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC_TZ)
+    return aware.astimezone(EAST8_TZ)
+
+
+def serialize_east8(dt: datetime | None) -> str | None:
+    aware = _to_east8(dt)
+    if aware is None:
+        return None
+    return aware.strftime("%Y/%m/%d %H:%M:%S")
+
+
+def serialize_east8_iso(dt: datetime | None) -> str | None:
+    aware = _to_east8(dt)
+    if aware is None:
+        return None
+    return aware.isoformat(timespec="seconds")
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _serialize_media(raw: str | None) -> list[dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return data
+    except json.JSONDecodeError:
+        pass
+    return None
+
+
+def _serialize_optional_json(raw: str | None) -> Any:
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+@app.post("/ingest", status_code=201)
+def ingest_batch(
+    payload: schemas.BatchPayload, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    if not payload.tweets:
+        raise HTTPException(status_code=400, detail="No tweets provided in payload")
+
+    batch = models.Batch(
+        reason=payload.reason,
+        captured_at=payload.captured_at,
+        count=payload.count or len(payload.tweets),
+    )
+    db.add(batch)
+    db.flush()  # so batch.id is available for tweet rows
+
+    incoming_ids = {
+        tweet.tweet_id.strip()
+        for tweet in payload.tweets
+        if isinstance(tweet.tweet_id, str) and tweet.tweet_id.strip()
+    }
+    existing_ids: set[str] = set()
+    if incoming_ids:
+        existing_ids = {
+            row[0]
+            for row in db.query(models.Tweet.tweet_id)
+            .filter(models.Tweet.tweet_id.in_(incoming_ids))
+            .all()
+        }
+
+    stored = 0
+    seen_ids: set[str] = set()
+    for tweet in payload.tweets:
+        normalized_id = (
+            tweet.tweet_id.strip()
+            if isinstance(tweet.tweet_id, str)
+            else tweet.tweet_id
+        )
+        if not normalized_id:
+            logger.warning("Skipping tweet without tweet_id")
+            continue
+        if normalized_id in existing_ids or normalized_id in seen_ids:
+            logger.debug("Skipping duplicate tweet_id=%s", normalized_id)
+            continue
+
+        seen_ids.add(normalized_id)
+        author = tweet.author
+        metrics = tweet.metrics
+        context = tweet.context
+        media = tweet.media
+
+        db.add(
+            models.Tweet(
+                batch_id=batch.id,
+                tweet_id=normalized_id,
+                permalink=tweet.permalink,
+                captured_at=tweet.captured_at,
+                author_display_name=author.display_name if author else None,
+                author_username=author.username if author else None,
+                author_profile_url=author.profile_url if author else None,
+                author_avatar_url=author.avatar_url if author else None,
+                content_text=tweet.content.text if tweet.content else None,
+                content_html=tweet.content.html if tweet.content else None,
+                created_at=tweet.created_at,
+                language=tweet.language,
+                replies=metrics.replies if metrics else None,
+                retweets=metrics.retweets if metrics else None,
+                quotes=metrics.quotes if metrics else None,
+                likes=metrics.likes if metrics else None,
+                views=metrics.views if metrics else None,
+                media=json.dumps([item.model_dump(exclude_none=True) for item in media])
+                if media
+                else None,
+                quoted_tweet=json.dumps(tweet.quoted_tweet)
+                if tweet.quoted_tweet is not None
+                else None,
+                tab_id=context.tab_id if context else None,
+                page_url=context.page_url if context else None,
+            )
+        )
+        stored += 1
+
+    batch.count = stored
+    db.commit()
+
+    response = {"batchId": batch.id, "storedTweets": stored}
+
+    logger.info(
+        "Stored batch id=%s reason=%s captured_at=%s tweets=%s",
+        batch.id,
+        batch.reason,
+        batch.captured_at.isoformat() if batch.captured_at else None,
+        stored,
+    )
+
+    return response
+
+
+@app.delete("/ingest/tweets/{tweet_id}", status_code=204)
+def delete_tweet(tweet_id: int, db: Session = Depends(get_db)) -> Response:
+    tweet = db.query(models.Tweet).filter(models.Tweet.id == tweet_id).first()
+    if tweet is None:
+        raise HTTPException(status_code=404, detail="Tweet not found")
+
+    batch = tweet.batch
+    db.delete(tweet)
+
+    if batch is not None and batch.count:
+        batch.count = max(0, batch.count - 1)
+
+    db.commit()
+
+    logger.info(
+        "Deleted tweet id=%s tweet_id=%s from batch=%s",
+        tweet.id,
+        tweet.tweet_id,
+        batch.id if batch else None,
+    )
+
+    return Response(status_code=204)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/batches")
+def list_batches(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    total = db.query(func.count(models.Batch.id)).scalar() or 0
+    batches = (
+        db.query(models.Batch)
+        .order_by(models.Batch.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    def serialize_batch(batch: models.Batch) -> dict[str, Any]:
+        return {
+            "id": batch.id,
+            "reason": batch.reason,
+            "capturedAt": serialize_east8_iso(batch.captured_at),
+            "count": batch.count,
+            "receivedAt": serialize_east8_iso(batch.received_at),
+            "tweets": [
+                {
+                    "id": tweet.id,
+                    "tweetId": tweet.tweet_id,
+                    "permalink": tweet.permalink,
+                    "capturedAt": serialize_east8_iso(tweet.captured_at),
+                    "author": {
+                        "displayName": tweet.author_display_name,
+                        "username": tweet.author_username,
+                        "profileUrl": tweet.author_profile_url,
+                        "avatarUrl": tweet.author_avatar_url,
+                    },
+                    "content": {
+                        "text": tweet.content_text,
+                        "html": tweet.content_html,
+                    },
+                    "createdAt": serialize_east8_iso(tweet.created_at),
+                    "language": tweet.language,
+                    "metrics": {
+                        "replies": tweet.replies,
+                        "retweets": tweet.retweets,
+                        "quotes": tweet.quotes,
+                        "likes": tweet.likes,
+                        "views": tweet.views,
+                    },
+                    "media": _serialize_media(tweet.media),
+                    "quotedTweet": _serialize_optional_json(tweet.quoted_tweet),
+                    "context": {
+                        "tabId": tweet.tab_id,
+                        "pageUrl": tweet.page_url,
+                    },
+                    "translatedText": tweet.translated_text,
+                }
+                for tweet in batch.tweets
+            ],
+        }
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [serialize_batch(batch) for batch in batches],
+    }
+
+
+@app.get("/tweets")
+def list_tweets(
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    username: str | None = Query(default=None, max_length=100),
+    text: str | None = Query(default=None, max_length=500),
+    tweet_id: str | None = Query(default=None, alias="tweetId", max_length=64),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    filters = []
+    if username:
+        pattern = f"%{username.strip()}%"
+        filters.append(models.Tweet.author_username.ilike(pattern))
+    if text:
+        pattern = f"%{text.strip()}%"
+        filters.append(models.Tweet.content_text.ilike(pattern))
+    if tweet_id:
+        value = tweet_id.strip()
+        if value:
+            filters.append(models.Tweet.tweet_id == value)
+
+    base_query = db.query(models.Tweet, models.Batch).join(
+        models.Batch, models.Tweet.batch
+    )
+    if filters:
+        for condition in filters:
+            base_query = base_query.filter(condition)
+
+    count_query = db.query(func.count(models.Tweet.id))
+    if filters:
+        for condition in filters:
+            count_query = count_query.filter(condition)
+
+    total = count_query.scalar() or 0
+    rows = (
+        base_query.order_by(models.Tweet.captured_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    def serialize_tweet(tweet: models.Tweet, batch: models.Batch) -> dict[str, Any]:
+        return {
+            "id": tweet.id,
+            "tweetId": tweet.tweet_id,
+            "batchId": batch.id,
+            "batchReason": batch.reason,
+            "batchCapturedAt": serialize_east8_iso(batch.captured_at),
+            "batchReceivedAt": serialize_east8_iso(batch.received_at),
+            "permalink": tweet.permalink,
+            "capturedAt": serialize_east8_iso(tweet.captured_at),
+            "author": {
+                "displayName": tweet.author_display_name,
+                "username": tweet.author_username,
+                "profileUrl": tweet.author_profile_url,
+                "avatarUrl": tweet.author_avatar_url,
+            },
+            "content": {
+                "text": tweet.content_text,
+                "html": tweet.content_html,
+            },
+            "createdAt": serialize_east8_iso(tweet.created_at),
+            "language": tweet.language,
+            "metrics": {
+                "replies": tweet.replies,
+                "retweets": tweet.retweets,
+                "quotes": tweet.quotes,
+                "likes": tweet.likes,
+                "views": tweet.views,
+            },
+            "media": _serialize_media(tweet.media),
+            "quotedTweet": _serialize_optional_json(tweet.quoted_tweet),
+            "context": {
+                "tabId": tweet.tab_id,
+                "pageUrl": tweet.page_url,
+            },
+            "translatedText": tweet.translated_text,
+        }
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [serialize_tweet(tweet, batch) for tweet, batch in rows],
+    }
+
+
+def _get_translation_provider(db: Session) -> models.TranslationProvider | None:
+    return (
+        db.query(models.TranslationProvider)
+        .order_by(models.TranslationProvider.id.desc())
+        .first()
+    )
+
+
+def _ensure_translation_provider(db: Session) -> models.TranslationProvider:
+    provider = _get_translation_provider(db)
+    if provider is None:
+        provider = models.TranslationProvider(
+            supplier=DEFAULT_TRANSLATION_SUPPLIER,
+            base_url=DEFAULT_TRANSLATION_BASE_URL,
+            token="",
+        )
+        db.add(provider)
+        db.commit()
+        db.refresh(provider)
+    return provider
+
+
+def _call_translation_api(
+    base_url: str, token: str, content: str, timeout: float = 30.0
+) -> str:
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Translation token is not configured.",
+        )
+
+    payload = {
+        "model": "tencent/Hunyuan-MT-7B",
+        "messages": [
+            {
+                "role": "user",
+                "content": f"把下面的文本翻译成中文，不要额外解释：{content}",
+            }
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        response = requests.post(
+            base_url, json=payload, headers=headers, timeout=timeout
+        )
+    except requests.RequestException as exc:
+        logger.exception("Translation request failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Translation provider request failed.",
+        ) from exc
+
+    if response.status_code >= 400:
+        logger.error(
+            "Translation provider responded with %s: %s",
+            response.status_code,
+            response.text,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Translation provider responded with status {response.status_code}.",
+        )
+
+    data = response.json()
+    try:
+        choices = data["choices"]
+        first_choice = choices[0]
+        message = first_choice["message"]
+        content_text = message["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        logger.exception("Unexpected translation provider payload: %s", data)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Translation provider returned unexpected payload.",
+        ) from exc
+
+    if not isinstance(content_text, str):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Translation provider returned empty response.",
+        )
+
+    return content_text.strip()
+
+
+@app.get("/translation/config", response_model=schemas.TranslationConfigResponse)
+def get_translation_config(
+    db: Session = Depends(get_db),
+) -> schemas.TranslationConfigResponse:
+    provider = _get_translation_provider(db)
+    if provider is None or not provider.token:
+        return schemas.TranslationConfigResponse(
+            supplier=provider.supplier if provider else DEFAULT_TRANSLATION_SUPPLIER,
+            base_url=(provider.base_url if provider else DEFAULT_TRANSLATION_BASE_URL),
+            token_present=False,
+            updated_at=provider.updated_at if provider else None,
+        )
+
+    return schemas.TranslationConfigResponse(
+        supplier=provider.supplier,
+        base_url=provider.base_url,
+        token_present=bool(provider.token),
+        updated_at=provider.updated_at,
+    )
+
+
+@app.post("/translation/config", status_code=204)
+def set_translation_config(
+    payload: schemas.TranslationConfigPayload, db: Session = Depends(get_db)
+) -> Response:
+    provider = _get_translation_provider(db)
+    if provider is None:
+        provider = models.TranslationProvider(
+            supplier=payload.supplier.strip() or DEFAULT_TRANSLATION_SUPPLIER,
+            base_url=payload.base_url.strip() or DEFAULT_TRANSLATION_BASE_URL,
+            token=payload.token.strip(),
+        )
+        db.add(provider)
+    else:
+        provider.supplier = payload.supplier.strip() or DEFAULT_TRANSLATION_SUPPLIER
+        provider.base_url = payload.base_url.strip() or DEFAULT_TRANSLATION_BASE_URL
+        provider.token = payload.token.strip()
+
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post(
+    "/tweets/{tweet_id}/translate",
+    response_model=schemas.TranslateTweetResponse,
+)
+def translate_tweet(
+    tweet_id: int, db: Session = Depends(get_db)
+) -> schemas.TranslateTweetResponse:
+    tweet = db.query(models.Tweet).filter(models.Tweet.id == tweet_id).first()
+    if tweet is None:
+        raise HTTPException(status_code=404, detail="Tweet not found")
+
+    original_text = tweet.content_text or ""
+    if not original_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Tweet has no textual content to translate.",
+        )
+
+    if tweet.translated_text:
+        return schemas.TranslateTweetResponse(
+            id=tweet.id,
+            tweet_id=tweet.tweet_id,
+            original_text=tweet.content_text,
+            translated_text=tweet.translated_text,
+            language=tweet.language,
+            updated_at=datetime.utcnow(),
+        )
+
+    provider = _ensure_translation_provider(db)
+    translated_text = _call_translation_api(
+        provider.base_url or DEFAULT_TRANSLATION_BASE_URL,
+        provider.token,
+        original_text,
+    )
+
+    tweet.translated_text = translated_text
+    db.commit()
+    db.refresh(tweet)
+
+    return schemas.TranslateTweetResponse(
+        id=tweet.id,
+        tweet_id=tweet.tweet_id,
+        original_text=tweet.content_text,
+        translated_text=tweet.translated_text,
+        language=tweet.language,
+        updated_at=datetime.utcnow(),
+    )

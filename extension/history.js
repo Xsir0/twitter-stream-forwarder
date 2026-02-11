@@ -1,0 +1,442 @@
+(async function () {
+  const statusEl = document.getElementById('status');
+  const listEl = document.getElementById('list');
+  const emptyEl = document.getElementById('empty');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const optionsBtn = document.getElementById('optionsBtn');
+  const limitInput = document.getElementById('limitInput');
+  const prevBtn = document.getElementById('prevBtn');
+  const nextBtn = document.getElementById('nextBtn');
+  const pagerSummaryEl = document.getElementById('pagerSummary');
+  const usernameInput = document.getElementById('usernameInput');
+  const textInput = document.getElementById('textInput');
+  const searchBtn = document.getElementById('searchBtn');
+  const resetBtn = document.getElementById('resetBtn');
+
+  let config = null;
+  let limit = Number.parseInt(limitInput?.value, 10) || 20;
+  let offset = 0;
+  let total = null;
+  let lastCount = 0;
+  let shouldScrollTop = false;
+  let filterUsername = '';
+  let filterText = '';
+
+  function setStatus(message, isError = false) {
+    statusEl.textContent = message;
+    statusEl.classList.toggle('error', isError);
+  }
+
+  const east8Formatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+
+  function formatDate(iso) {
+    if (!iso) {
+      return '—';
+    }
+    try {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) {
+        return iso;
+      }
+      const parts = east8Formatter.formatToParts(date);
+      const map = {};
+      parts.forEach((part) => {
+        if (part.type !== 'literal') {
+          map[part.type] = part.value;
+        }
+      });
+      const yyyy = map.year ?? '0000';
+      const mm = map.month ?? '00';
+      const dd = map.day ?? '00';
+      const hh = map.hour ?? '00';
+      const mi = map.minute ?? '00';
+      const ss = map.second ?? '00';
+      return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+    } catch (error) {
+      return iso;
+    }
+  }
+
+  function render(records) {
+    listEl.innerHTML = '';
+    if (!Array.isArray(records) || records.length === 0) {
+      emptyEl.hidden = false;
+      return;
+    }
+    emptyEl.hidden = true;
+
+    const fragment = document.createDocumentFragment();
+
+    records.forEach((record) => {
+      const wrapper = document.createElement('article');
+      wrapper.className = 'record';
+
+      const header = document.createElement('header');
+      const meta = document.createElement('div');
+      meta.className = 'record-meta';
+      const authorDisplay = record.author?.displayName || record.author?.name;
+      const authorUser = record.author?.username || record.username;
+      if (authorDisplay) {
+        const displayTag = document.createElement('span');
+        displayTag.className = 'author-tag';
+        displayTag.textContent = authorDisplay;
+        meta.appendChild(displayTag);
+      }
+      if (authorUser) {
+        const handleTag = document.createElement('span');
+        handleTag.className = 'author-handle';
+        handleTag.textContent = `@${authorUser}`;
+        meta.appendChild(handleTag);
+      }
+      if (record.capturedAt) {
+        meta.appendChild(
+          document.createTextNode(` 捕获时间: ${formatDate(record.capturedAt)}`)
+        );
+      }
+      if (record.createdAt) {
+        meta.appendChild(
+          document.createTextNode(` 创建时间: ${formatDate(record.createdAt)}`)
+        );
+      }
+
+      const body = document.createElement('div');
+      body.className = 'record-body';
+      const actions = document.createElement('div');
+      actions.className = 'record-actions';
+      actions.dataset.role = 'record-actions';
+
+      const hasTextContent = Boolean(record.content?.text || record.text || record.message);
+
+      const translatedText = record.translatedText || record.translated_text;
+
+      const translateBtn = document.createElement('button');
+      translateBtn.textContent = translatedText ? '刷新翻译' : '翻译';
+      translateBtn.className = 'secondary';
+      translateBtn.addEventListener('click', () => handleTranslate(record, translateBtn));
+      translateBtn.disabled = !config?.backendUrl || !hasTextContent;
+      actions.appendChild(translateBtn);
+
+      if (record.permalink) {
+        const link = document.createElement('a');
+        link.href = record.permalink;
+        link.target = '_blank';
+        link.rel = 'noreferrer noopener';
+        link.textContent = '原文';
+        actions.appendChild(link);
+      }
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.textContent = '删除';
+      deleteBtn.className = 'danger';
+      deleteBtn.addEventListener('click', () => handleDelete(record));
+      actions.appendChild(deleteBtn);
+
+      const htmlContent = record.content?.html || record.content_html;
+      let htmlBlock = null;
+      if (htmlContent) {
+        htmlBlock = document.createElement('div');
+        htmlBlock.className = 'record-body-html';
+        htmlBlock.innerHTML = htmlContent;
+        const toggle = document.createElement('button');
+        toggle.className = 'toggle-html';
+        toggle.textContent = '展开 HTML 内容';
+
+        let expanded = false;
+        toggle.addEventListener('click', () => {
+          expanded = !expanded;
+          htmlBlock.classList.toggle('expanded', expanded);
+          htmlBlock.toggleAttribute('hidden', !expanded);
+          toggle.textContent = expanded ? '收起 HTML 内容' : '展开 HTML 内容';
+        });
+
+        actions.insertBefore(toggle, actions.firstChild);
+        htmlBlock.hidden = true;
+      }
+      const text = record.content?.text || record.text || record.message;
+      let textBlock = null;
+      if (typeof text === 'string' && text.trim()) {
+        textBlock = document.createElement('div');
+        textBlock.className = 'record-body-text';
+        textBlock.textContent = text;
+      } else if (!htmlContent) {
+        const rawBlock = document.createElement('pre');
+        rawBlock.className = 'record-body-text';
+        rawBlock.textContent = JSON.stringify(record, null, 2);
+        textBlock = rawBlock;
+      }
+
+      if (actions.childNodes.length > 0) {
+        header.appendChild(actions);
+        wrapper.appendChild(header);
+      }
+      if (htmlBlock) {
+        body.appendChild(htmlBlock);
+      }
+      if (textBlock) {
+        body.appendChild(textBlock);
+      }
+      if (translatedText) {
+        const translationBlock = document.createElement('div');
+        translationBlock.className = 'record-translation';
+        translationBlock.textContent = translatedText;
+        body.appendChild(translationBlock);
+      }
+
+      wrapper.appendChild(meta);
+      wrapper.appendChild(body);
+
+      fragment.appendChild(wrapper);
+    });
+
+    listEl.appendChild(fragment);
+  }
+
+  function updatePagerState() {
+    prevBtn.disabled = offset <= 0;
+    const hasMore = total != null ? offset + limit < total : lastCount === limit;
+    nextBtn.disabled = !hasMore;
+  }
+
+  async function fetchRecords(allowRetry = true) {
+    if (!config?.historyUrl) {
+      setStatus('未配置查询接口，请在扩展设置中填写。', true);
+      render([]);
+      total = null;
+      offset = 0;
+      lastCount = 0;
+      updatePagerState();
+      return;
+    }
+
+    setStatus(`正在查询… (offset=${offset}, limit=${limit})`);
+    console.debug('history: fetch params', {
+      limit,
+      offset,
+      username: filterUsername,
+      text: filterText
+    });
+    refreshBtn.disabled = true;
+    nextBtn.disabled = true;
+    prevBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'fetchStoredRecords',
+        limit,
+        offset,
+        username: filterUsername || undefined,
+        text: filterText || undefined
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      const items = Array.isArray(response.items)
+        ? response.items
+        : Array.isArray(response.raw)
+        ? response.raw
+        : [];
+      lastCount = items.length;
+
+      if (Number.isFinite(response.limit) && response.limit > 0) {
+        limit = response.limit;
+        if (limitInput) {
+          limitInput.value = limit;
+        }
+      }
+      if (Number.isFinite(response.offset) && response.offset >= 0) {
+        offset = response.offset;
+      }
+      total = Number.isFinite(response.total) ? response.total : null;
+
+      if (items.length === 0 && offset > 0 && allowRetry) {
+        offset = Math.max(0, offset - limit);
+        return fetchRecords(false);
+      }
+
+      render(items);
+      const startIndex = items.length ? offset + 1 : offset;
+      const endIndex = offset + items.length;
+      const totalText = total != null ? ` / 总计 ${total} 条` : '';
+      setStatus(`展示 ${startIndex}-${endIndex} 条${totalText}`);
+      if (pagerSummaryEl) {
+        pagerSummaryEl.textContent =
+          total != null
+            ? `展示 ${startIndex}-${endIndex} 条 / 总计 ${total} 条`
+            : `展示 ${startIndex}-${endIndex} 条`;
+      }
+      if (shouldScrollTop) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        shouldScrollTop = false;
+      }
+    } catch (error) {
+      console.error('history: failed to fetch records', error);
+      setStatus(`查询失败：${error instanceof Error ? error.message : String(error)}`, true);
+      render([]);
+      if (pagerSummaryEl) {
+        pagerSummaryEl.textContent = '暂无数据';
+      }
+      lastCount = 0;
+      shouldScrollTop = false;
+    } finally {
+      refreshBtn.disabled = false;
+      updatePagerState();
+    }
+  }
+
+  async function handleDelete(record) {
+    if (!config?.deleteUrlTemplate) {
+      alert('未配置删除接口。');
+      return;
+    }
+    const identifier = record.id ?? record.tweetId;
+    if (!identifier) {
+      alert('记录缺少可删除的 ID。');
+      return;
+    }
+    if (!window.confirm(`确认删除记录 ${identifier} ?`)) {
+      return;
+    }
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'deleteStoredRecord',
+        id: identifier,
+        record
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      setStatus(`已删除 ${identifier}，正在刷新…`);
+      await fetchRecords();
+    } catch (error) {
+      console.error('history: failed to delete record', error);
+      alert(`删除失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function handleTranslate(record, button) {
+    if (!config?.backendUrl) {
+      alert('未配置后端 URL，无法翻译。');
+      return;
+    }
+    if (!record?.id) {
+      alert('记录缺少可翻译的 ID。');
+      return;
+    }
+    const originalLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = '翻译中…';
+    setStatus(`正在请求翻译 ${record.id} …`);
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'translateTweet',
+        tweetId: record.id
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      setStatus(`翻译完成，刷新列表中…`);
+      await fetchRecords();
+    } catch (error) {
+      console.error('history: failed to translate tweet', error);
+      alert(`翻译失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  refreshBtn.addEventListener('click', () => fetchRecords());
+  prevBtn.addEventListener('click', () => {
+    if (offset <= 0) {
+      return;
+    }
+    offset = Math.max(0, offset - limit);
+    shouldScrollTop = true;
+    fetchRecords();
+  });
+  nextBtn.addEventListener('click', () => {
+    offset += limit;
+    shouldScrollTop = true;
+    fetchRecords();
+  });
+
+  limitInput.addEventListener('change', () => {
+    const value = Number.parseInt(limitInput.value, 10);
+    if (!Number.isFinite(value) || value <= 0) {
+      limitInput.value = limit;
+      return;
+    }
+    limit = value;
+    offset = 0;
+    shouldScrollTop = true;
+    fetchRecords();
+  });
+
+  optionsBtn.addEventListener('click', () => {
+    chrome.runtime.openOptionsPage().catch((error) => {
+      console.error('history: failed to open options page', error);
+      alert('无法打开设置页面，请从 chrome://extensions/ 手动打开。');
+    });
+  });
+
+  function applyFilters() {
+    filterUsername = usernameInput?.value.trim() ?? '';
+    filterText = textInput?.value.trim() ?? '';
+    offset = 0;
+    shouldScrollTop = true;
+    fetchRecords();
+  }
+
+  function clearFilters() {
+    if (usernameInput) {
+      usernameInput.value = '';
+    }
+    if (textInput) {
+      textInput.value = '';
+    }
+    filterUsername = '';
+    filterText = '';
+    offset = 0;
+    shouldScrollTop = true;
+    fetchRecords();
+  }
+
+  function handleFilterKey(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applyFilters();
+    }
+  }
+
+  searchBtn?.addEventListener('click', applyFilters);
+  resetBtn?.addEventListener('click', clearFilters);
+  usernameInput?.addEventListener('keydown', handleFilterKey);
+  textInput?.addEventListener('keydown', handleFilterKey);
+
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'getConfig' });
+    if (response?.config) {
+      config = response.config;
+      setStatus('配置加载完成。');
+      await fetchRecords();
+      return;
+    }
+  } catch (error) {
+    console.warn('history: failed to obtain config from service worker', error);
+  }
+
+  config = await chrome.storage.local.get({
+    historyUrl: '',
+    deleteUrlTemplate: ''
+  });
+  setStatus('已从存储加载配置。');
+  fetchRecords();
+})();

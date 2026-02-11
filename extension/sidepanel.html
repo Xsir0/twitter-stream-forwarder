@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Twitter Stream Forwarder — Side Panel</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-size: 14px;
+        --tweet-collapsed-height: 280px;
+        --background-color: #f4f8fc;
+        --background-glow-a: rgba(18, 126, 209, 0.14);
+        --background-glow-b: rgba(255, 134, 73, 0.12);
+        --surface-color: rgba(255, 255, 255, 0.92);
+        --surface-strong: #ffffff;
+        --surface-border: rgba(34, 61, 88, 0.12);
+        --header-bg: rgba(247, 252, 255, 0.88);
+        --header-border: rgba(34, 61, 88, 0.13);
+        --text-primary: #142235;
+        --text-secondary: #516277;
+        --text-muted: #74839a;
+        --accent: #127ed1;
+        --accent-strong: #0e5ea0;
+        --accent-soft: rgba(18, 126, 209, 0.12);
+        --chip-bg: #e8f1fa;
+        --chip-hover-bg: #d5e7f7;
+        --danger-bg: #fddede;
+        --danger-text: #842029;
+        --translation-bg: #f0f7ff;
+        --translation-border: rgba(18, 126, 209, 0.22);
+        --card-shadow: 0 12px 28px rgba(18, 38, 63, 0.08);
+        --card-shadow-hover: 0 14px 30px rgba(18, 38, 63, 0.14);
+      }
+
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --background-color: #0f1724;
+        --background-glow-a: rgba(64, 145, 214, 0.2);
+        --background-glow-b: rgba(255, 148, 92, 0.16);
+        --surface-color: rgba(20, 31, 47, 0.9);
+        --surface-strong: #172537;
+        --surface-border: rgba(170, 201, 234, 0.2);
+        --header-bg: rgba(11, 20, 33, 0.82);
+        --header-border: rgba(170, 201, 234, 0.2);
+        --text-primary: #e8f1fb;
+        --text-secondary: #b3c2d1;
+        --text-muted: #90a2b5;
+        --accent: #67bcff;
+        --accent-strong: #87cbff;
+        --accent-soft: rgba(103, 188, 255, 0.16);
+        --chip-bg: rgba(57, 79, 103, 0.6);
+        --chip-hover-bg: rgba(86, 114, 145, 0.68);
+        --danger-bg: rgba(146, 47, 61, 0.34);
+        --danger-text: #ffb8bf;
+        --translation-bg: rgba(41, 67, 97, 0.5);
+        --translation-border: rgba(103, 188, 255, 0.28);
+        --card-shadow: 0 16px 32px rgba(6, 11, 20, 0.44);
+        --card-shadow-hover: 0 18px 36px rgba(6, 11, 20, 0.58);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          color-scheme: dark;
+          --background-color: #0f1724;
+          --background-glow-a: rgba(64, 145, 214, 0.2);
+          --background-glow-b: rgba(255, 148, 92, 0.16);
+          --surface-color: rgba(20, 31, 47, 0.9);
+          --surface-strong: #172537;
+          --surface-border: rgba(170, 201, 234, 0.2);
+          --header-bg: rgba(11, 20, 33, 0.82);
+          --header-border: rgba(170, 201, 234, 0.2);
+          --text-primary: #e8f1fb;
+          --text-secondary: #b3c2d1;
+          --text-muted: #90a2b5;
+          --accent: #67bcff;
+          --accent-strong: #87cbff;
+          --accent-soft: rgba(103, 188, 255, 0.16);
+          --chip-bg: rgba(57, 79, 103, 0.6);
+          --chip-hover-bg: rgba(86, 114, 145, 0.68);
+          --danger-bg: rgba(146, 47, 61, 0.34);
+          --danger-text: #ffb8bf;
+          --translation-bg: rgba(41, 67, 97, 0.5);
+          --translation-border: rgba(103, 188, 255, 0.28);
+          --card-shadow: 0 16px 32px rgba(6, 11, 20, 0.44);
+          --card-shadow-hover: 0 18px 36px rgba(6, 11, 20, 0.58);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-width: 360px;
+        color: var(--text-primary);
+        background: var(--background-color);
+        font-family: 'Avenir Next', 'Trebuchet MS', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif;
+        line-height: 1.45;
+        position: relative;
+      }
+
+      body::before,
+      body::after {
+        content: '';
+        position: fixed;
+        width: 240px;
+        height: 240px;
+        border-radius: 999px;
+        pointer-events: none;
+        z-index: -1;
+        filter: blur(16px);
+      }
+
+      body::before {
+        top: -84px;
+        left: -96px;
+        background: radial-gradient(circle at center, var(--background-glow-a) 0%, transparent 70%);
+      }
+
+      body::after {
+        bottom: -118px;
+        right: -118px;
+        background: radial-gradient(circle at center, var(--background-glow-b) 0%, transparent 72%);
+      }
+
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 8;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 14px 16px 16px;
+        background: var(--header-bg);
+        border-bottom: 1px solid var(--header-border);
+        backdrop-filter: blur(14px);
+      }
+
+      .header-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .title-block {
+        min-width: 0;
+      }
+
+      .title-eyebrow {
+        margin: 0;
+        font-size: 0.72rem;
+        color: var(--text-muted);
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+      }
+
+      h1 {
+        margin: 4px 0 0;
+        font-family: 'Palatino Linotype', 'Book Antiqua', 'STSong', serif;
+        font-size: 1.22rem;
+        letter-spacing: 0.01em;
+        line-height: 1.1;
+      }
+
+      .header-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+
+      .icon-button,
+      .theme-toggle {
+        width: 36px;
+        height: 36px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        cursor: pointer;
+        color: var(--text-primary);
+        background: var(--chip-bg);
+        transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+      }
+
+      .icon-button.primary {
+        background: linear-gradient(140deg, var(--accent), var(--accent-strong));
+        color: #ffffff;
+      }
+
+      .icon-button svg,
+      .theme-toggle svg {
+        width: 18px;
+        height: 18px;
+        fill: currentColor;
+      }
+
+      .icon-button:hover:not(:disabled),
+      .theme-toggle:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 6px 14px rgba(16, 36, 58, 0.18);
+        background: var(--chip-hover-bg);
+        border-color: var(--surface-border);
+      }
+
+      .icon-button.primary:hover:not(:disabled) {
+        background: linear-gradient(140deg, var(--accent-strong), var(--accent));
+      }
+
+      .icon-button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        transform: none;
+        box-shadow: none;
+      }
+
+      .status-bar {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .status-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 54px;
+        padding: 8px 10px;
+        border-radius: 12px;
+        border: 1px solid var(--surface-border);
+        background: var(--surface-color);
+        box-shadow: var(--card-shadow);
+      }
+
+      .status-icon {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        background: var(--accent-soft);
+        color: var(--accent-strong);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .status-icon svg {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+      }
+
+      .status-metric {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        line-height: 1.08;
+      }
+
+      .status-label {
+        font-size: 0.68rem;
+        color: var(--text-muted);
+      }
+
+      .status-item strong {
+        font-size: 1rem;
+        color: var(--text-primary);
+      }
+
+      .status-value {
+        font-size: 0.73rem;
+        color: var(--text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .status-item.error {
+        background: var(--danger-bg);
+      }
+
+      .status-item.error .status-label,
+      .status-item.error .status-value {
+        color: var(--danger-text);
+      }
+
+      .search-bar {
+        position: relative;
+      }
+
+      .search-bar::before {
+        content: '';
+        position: absolute;
+        left: 12px;
+        top: 50%;
+        width: 14px;
+        height: 14px;
+        border: 2px solid var(--text-muted);
+        border-radius: 999px;
+        transform: translateY(-57%);
+        pointer-events: none;
+      }
+
+      .search-bar::after {
+        content: '';
+        position: absolute;
+        left: 24px;
+        top: 52%;
+        width: 7px;
+        height: 2px;
+        background: var(--text-muted);
+        transform: rotate(42deg);
+        transform-origin: left center;
+        pointer-events: none;
+      }
+
+      .search-bar input {
+        width: 100%;
+        border: 1px solid var(--surface-border);
+        border-radius: 12px;
+        padding: 10px 12px 10px 36px;
+        color: var(--text-primary);
+        background: var(--surface-strong);
+        font-size: 0.86rem;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .search-bar input:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+
+      .search-bar input::placeholder {
+        color: var(--text-muted);
+      }
+
+      main {
+        padding: 14px 16px 22px;
+      }
+
+      #tweetList {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        max-width: 880px;
+        margin: 0 auto;
+      }
+
+      .empty {
+        margin: 16px auto;
+        max-width: 880px;
+        text-align: center;
+        color: var(--text-secondary);
+        border: 1px dashed var(--surface-border);
+        border-radius: 14px;
+        background: var(--surface-color);
+        padding: 24px 16px;
+      }
+
+      .tweet {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        border-radius: 16px;
+        border: 1px solid var(--surface-border);
+        background: var(--surface-color);
+        box-shadow: var(--card-shadow);
+        padding: 14px 14px 12px;
+        overflow: hidden;
+        transition: transform 0.16s ease, box-shadow 0.16s ease;
+      }
+
+      .tweet:hover {
+        transform: translateY(-1px);
+        box-shadow: var(--card-shadow-hover);
+      }
+
+      .tweet::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 3px;
+        border-radius: 999px;
+        background: linear-gradient(180deg, var(--accent) 0%, transparent 72%);
+        opacity: 0.72;
+      }
+
+      .tweet > .header {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+
+      .author {
+        font-size: 0.98rem;
+        line-height: 1.18;
+        font-weight: 650;
+        color: var(--text-primary);
+        min-width: 0;
+      }
+
+      .username {
+        margin-left: 6px;
+        font-size: 0.78rem;
+        font-weight: 500;
+        color: var(--text-secondary);
+      }
+
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.74rem;
+        color: var(--text-muted);
+      }
+
+      .content {
+        color: var(--text-primary);
+        font-size: 0.91rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .metrics,
+      .media-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.74rem;
+        color: var(--text-secondary);
+      }
+
+      .metrics span,
+      .media-list span {
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: var(--chip-bg);
+      }
+
+      .tweet-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .tweet-toolbar > * {
+        border: 1px solid transparent;
+        border-radius: 999px;
+        padding: 6px 10px;
+        font-size: 0.74rem;
+        line-height: 1;
+        background: var(--chip-bg);
+        color: var(--text-primary);
+        text-decoration: none;
+        cursor: pointer;
+        transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+      }
+
+      .tweet-toolbar > *:hover:not(:disabled) {
+        transform: translateY(-1px);
+        background: var(--chip-hover-bg);
+        border-color: var(--surface-border);
+      }
+
+      .tweet-toolbar button:disabled {
+        cursor: progress;
+        opacity: 0.62;
+      }
+
+      .translation {
+        border-radius: 12px;
+        border: 1px solid var(--translation-border);
+        background: var(--translation-bg);
+        padding: 10px 11px;
+        white-space: pre-wrap;
+        color: var(--text-primary);
+        font-size: 0.84rem;
+      }
+
+      .translation-meta {
+        font-size: 0.7rem;
+        color: var(--text-muted);
+      }
+
+      .tweet.collapsed {
+        max-height: var(--tweet-collapsed-height);
+      }
+
+      .tweet.collapsed.has-overflow::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 52px;
+        pointer-events: none;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, var(--surface-strong) 72%);
+      }
+
+      :root[data-theme='dark'] .tweet.collapsed.has-overflow::after {
+        background: linear-gradient(180deg, rgba(23, 37, 55, 0) 0%, var(--surface-strong) 72%);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) .tweet.collapsed.has-overflow::after {
+          background: linear-gradient(180deg, rgba(23, 37, 55, 0) 0%, var(--surface-strong) 72%);
+        }
+      }
+
+      .tweet.expanded {
+        overflow: visible;
+      }
+
+      .tweet-toggle {
+        font-weight: 600;
+      }
+
+      .stored-group {
+        max-width: 880px;
+        margin: 18px auto 0;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px dashed var(--surface-border);
+        background: var(--surface-color);
+      }
+
+      .note {
+        margin: 4px 0 0;
+        font-size: 0.74rem;
+        color: var(--text-muted);
+      }
+
+      a {
+        color: var(--accent-strong);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      @media (max-width: 840px) {
+        .status-bar {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 560px) {
+        body {
+          min-width: 320px;
+        }
+
+        .header-top {
+          flex-direction: column;
+          align-items: stretch;
+        }
+
+        .header-actions {
+          justify-content: flex-start;
+        }
+
+        .status-bar {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="header-top">
+        <div class="title-block">
+          <p class="title-eyebrow">Twitter Stream Forwarder</p>
+          <h1>Capture Feed</h1>
+        </div>
+        <div class="header-actions">
+          <button id="toggleTheme" class="theme-toggle" title="切换主题" aria-label="切换主题">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a1 1 0 0 1 .993.883L13 5v1a1 1 0 0 1-1.993.117L11 6V5a1 1 0 0 1 1-1zm6.364 1.05a1 1 0 0 1 1.32.083l.094.083.707.707a1 1 0 0 1-1.32 1.497l-.094-.083-.707-.707a1 1 0 0 1 0-1.414zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm8 2a1 1 0 0 1 .117 1.993L20 20h-1a1 1 0 0 1-.117-1.993L19 18h1zm-8 2a1 1 0 0 1 .993.883L13 21v1a1 1 0 0 1-1.993.117L11 22v-1a1 1 0 0 1 1-1zm-8-2a1 1 0 0 1 .117 1.993L4 20H3a1 1 0 0 1-.117-1.993L3 18h1zm-.95-12.364a1 1 0 0 1 1.32-.083l.094.083.707.707a1 1 0 0 1-1.32 1.497l-.094-.083-.707-.707a1 1 0 0 1 0-1.414zM5 11a1 1 0 0 1 .117 1.993L5 13H4a1 1 0 0 1-.117-1.993L4 11h1zm14 0a1 1 0 0 1 .117 1.993L19 13h-1a1 1 0 0 1-.117-1.993L18 11h1z"/></svg>
+          </button>
+          <button id="actionFlush" class="icon-button primary" title="立即推送" aria-label="立即推送">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v2H4zm0 7h10v2H4zm0 7h16v2H4zm12.59-5.41L21 12l-4.41 4.41L15.17 15l1.59-1.59L15.17 12z"/></svg>
+          </button>
+          <button id="actionClear" class="icon-button" title="清空列表" aria-label="清空列表">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7h12v14H6zm3-3h6l1 1h4v2H4V5h4zm2 6v8h2v-8h-2z"/></svg>
+          </button>
+          <button id="actionOptions" class="icon-button" title="打开设置" aria-label="打开设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.6a3.4 3.4 0 1 1 0 6.8 3.4 3.4 0 0 1 0-6.8zm8.94 2.6 1.74 1-1.74 3-2-.34a6.96 6.96 0 0 1-1.5.87l-.3 2.03h-3.48l-.3-2.03a6.96 6.96 0 0 1-1.5-.87l-2 .34-1.74-3 1.74-1a6.96 6.96 0 0 1 0-1.74l-1.74-1 1.74-3 2 .34c.46-.36.95-.65 1.5-.87l.3-2.03h3.48l.3 2.03c.55.22 1.04.51 1.5.87l2-.34 1.74 3-1.74 1c.08.57.08 1.17 0 1.74z"/></svg>
+          </button>
+          <button id="openArchive" class="icon-button" title="新标签页查看" aria-label="新标签页查看">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6v2H7v10h10v-4h2v6H5zm9-4h9v9h-2V5.41l-9.29 9.3-1.42-1.42 9.3-9.29H14z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="status-bar" role="status">
+        <div class="status-item" aria-label="队列中的推文数量">
+          <span class="status-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 4h16v2H4zm0 5h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
+          </span>
+          <div class="status-metric">
+            <span class="status-label">队列</span>
+            <strong id="summaryQueue">0</strong>
+          </div>
+        </div>
+        <div class="status-item" aria-label="已捕获的推文数量">
+          <span class="status-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 5h16v2H4zm0 4h10v2H4zm0 4h16v2H4zm0 4h12v2H4z"/></svg>
+          </span>
+          <div class="status-metric">
+            <span class="status-label">已捕获</span>
+            <strong id="summaryCaptured">0</strong>
+          </div>
+        </div>
+        <div class="status-item" id="summaryLastFlush" aria-live="polite">
+          <span class="status-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10.012 10.012 0 0 0 12 2zm1 10.59 3.7 2.14-.96 1.66L11 13V7h2z"/></svg>
+          </span>
+          <div class="status-metric">
+            <span class="status-label">最近推送</span>
+            <span class="status-value value">—</span>
+          </div>
+        </div>
+      </div>
+      <div class="search-bar">
+        <input
+          id="tweetSearch"
+          type="search"
+          placeholder="按关键词筛选当前本地缓存"
+          aria-label="搜索捕获的推文"
+        />
+      </div>
+    </header>
+    <main>
+      <div id="emptyState" class="empty">还没有捕获到新推文，滚动时间线后会自动出现。</div>
+      <div id="tweetList"></div>
+      <section class="group stored-group">
+        <div class="label">后端存档</div>
+        <p class="note">需要先在设置中配置查询/删除接口。</p>
+      </section>
+    </main>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

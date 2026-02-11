@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Twitter Stream Forwarder",
+  "version": "0.1.0",
+  "description": "Collects tweets from Twitter (X) timelines, batches them, and forwards to a configurable backend endpoint.",
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Twitter Stream Forwarder"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html",
+  "permissions": [
+    "storage",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://twitter.com/*",
+    "https://x.com/*",
+    "https://mobile.twitter.com/*",
+    "https://*.twitter.com/*",
+    "https://*.x.com/*",
+    "*://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://twitter.com/*",
+        "https://x.com/*",
+        "https://mobile.twitter.com/*"
+      ],
+      "js": ["content-script.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -32,7 +32,9 @@ class Tweet(Base):
     batch_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("batches.id", ondelete="CASCADE"), nullable=False
     )
-    tweet_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    tweet_id: Mapped[str] = mapped_column(
+        String(50), nullable=False, index=True, unique=True
+    )
     permalink: Mapped[str | None] = mapped_column(String, nullable=True)
     captured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     author_display_name: Mapped[str | None] = mapped_column(String, nullable=True)

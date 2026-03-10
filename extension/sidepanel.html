@@ -130,8 +130,8 @@
         z-index: 8;
         display: flex;
         flex-direction: column;
-        gap: 12px;
-        padding: 14px 16px 16px;
+        gap: 4px;
+        padding: 6px 8px;
         background: var(--header-bg);
         border-bottom: 1px solid var(--header-border);
         backdrop-filter: blur(14px);
@@ -139,9 +139,9 @@
 
       .header-top {
         display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
       }
 
       .title-block {
@@ -150,34 +150,34 @@
 
       .title-eyebrow {
         margin: 0;
-        font-size: 0.72rem;
+        font-size: 0.6rem;
         color: var(--text-muted);
-        letter-spacing: 0.09em;
+        letter-spacing: 0.08em;
         text-transform: uppercase;
       }
 
       h1 {
-        margin: 4px 0 0;
+        margin: 0;
         font-family: 'Palatino Linotype', 'Book Antiqua', 'STSong', serif;
-        font-size: 1.22rem;
+        font-size: 0.97rem;
         letter-spacing: 0.01em;
-        line-height: 1.1;
+        line-height: 1.2;
       }
 
       .header-actions {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
+        gap: 4px;
         flex-wrap: wrap;
         justify-content: flex-end;
       }
 
       .icon-button,
       .theme-toggle {
-        width: 36px;
-        height: 36px;
+        width: 26px;
+        height: 26px;
         border: 1px solid transparent;
-        border-radius: 10px;
+        border-radius: 7px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -195,8 +195,8 @@
 
       .icon-button svg,
       .theme-toggle svg {
-        width: 18px;
-        height: 18px;
+        width: 13px;
+        height: 13px;
         fill: currentColor;
       }
 
@@ -222,15 +222,15 @@
       .status-bar {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 8px;
+        gap: 4px;
       }
 
       .status-item {
         display: flex;
         align-items: center;
-        gap: 8px;
-        min-height: 54px;
-        padding: 8px 10px;
+        gap: 6px;
+        min-height: 32px;
+        padding: 2px 7px;
         border-radius: 12px;
         border: 1px solid var(--surface-border);
         background: var(--surface-color);
@@ -238,9 +238,9 @@
       }
 
       .status-icon {
-        width: 26px;
-        height: 26px;
-        border-radius: 8px;
+        width: 20px;
+        height: 20px;
+        border-radius: 7px;
         background: var(--accent-soft);
         color: var(--accent-strong);
         display: inline-flex;
@@ -250,8 +250,8 @@
       }
 
       .status-icon svg {
-        width: 14px;
-        height: 14px;
+        width: 11px;
+        height: 11px;
         fill: currentColor;
       }
 
@@ -263,21 +263,31 @@
       }
 
       .status-label {
-        font-size: 0.68rem;
-        color: var(--text-muted);
-      }
-
-      .status-item strong {
-        font-size: 1rem;
-        color: var(--text-primary);
+        display: none;
       }
 
       .status-value {
-        font-size: 0.73rem;
+        font-size: 0.62rem;
         color: var(--text-secondary);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        border: 0;
+      }
+
+      .status-item strong {
+        font-size: 0.82rem;
+        color: var(--text-primary);
       }
 
       .status-item.error {
@@ -296,22 +306,22 @@
       .search-bar::before {
         content: '';
         position: absolute;
-        left: 12px;
+        left: 8px;
         top: 50%;
-        width: 14px;
-        height: 14px;
-        border: 2px solid var(--text-muted);
+        width: 11px;
+        height: 11px;
+        border: 1.5px solid var(--text-muted);
         border-radius: 999px;
-        transform: translateY(-57%);
+        transform: translateY(-52%);
         pointer-events: none;
       }
 
       .search-bar::after {
         content: '';
         position: absolute;
-        left: 24px;
+        left: 18px;
         top: 52%;
-        width: 7px;
+        width: 6px;
         height: 2px;
         background: var(--text-muted);
         transform: rotate(42deg);
@@ -322,11 +332,11 @@
       .search-bar input {
         width: 100%;
         border: 1px solid var(--surface-border);
-        border-radius: 12px;
-        padding: 10px 12px 10px 36px;
+        border-radius: 10px;
+        padding: 6px 10px 6px 28px;
         color: var(--text-primary);
         background: var(--surface-strong);
-        font-size: 0.86rem;
+        font-size: 0.74rem;
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
       }
 
@@ -341,7 +351,7 @@
       }
 
       main {
-        padding: 14px 16px 22px;
+        padding: 10px 12px 18px;
       }
 
       #tweetList {
@@ -551,9 +561,6 @@
       }
 
       @media (max-width: 840px) {
-        .status-bar {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
       }
 
       @media (max-width: 560px) {
@@ -569,20 +576,12 @@
         .header-actions {
           justify-content: flex-start;
         }
-
-        .status-bar {
-          grid-template-columns: minmax(0, 1fr);
-        }
       }
-    </style>
+      </style>
   </head>
   <body>
     <header>
       <div class="header-top">
-        <div class="title-block">
-          <p class="title-eyebrow">Twitter Stream Forwarder</p>
-          <h1>Capture Feed</h1>
-        </div>
         <div class="header-actions">
           <button id="toggleTheme" class="theme-toggle" title="切换主题" aria-label="切换主题">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a1 1 0 0 1 .993.883L13 5v1a1 1 0 0 1-1.993.117L11 6V5a1 1 0 0 1 1-1zm6.364 1.05a1 1 0 0 1 1.32.083l.094.083.707.707a1 1 0 0 1-1.32 1.497l-.094-.083-.707-.707a1 1 0 0 1 0-1.414zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm8 2a1 1 0 0 1 .117 1.993L20 20h-1a1 1 0 0 1-.117-1.993L19 18h1zm-8 2a1 1 0 0 1 .993.883L13 21v1a1 1 0 0 1-1.993.117L11 22v-1a1 1 0 0 1 1-1zm-8-2a1 1 0 0 1 .117 1.993L4 20H3a1 1 0 0 1-.117-1.993L3 18h1zm-.95-12.364a1 1 0 0 1 1.32-.083l.094.083.707.707a1 1 0 0 1-1.32 1.497l-.094-.083-.707-.707a1 1 0 0 1 0-1.414zM5 11a1 1 0 0 1 .117 1.993L5 13H4a1 1 0 0 1-.117-1.993L4 11h1zm14 0a1 1 0 0 1 .117 1.993L19 13h-1a1 1 0 0 1-.117-1.993L18 11h1z"/></svg>
@@ -607,7 +606,7 @@
             <svg viewBox="0 0 24 24"><path d="M4 4h16v2H4zm0 5h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
           </span>
           <div class="status-metric">
-            <span class="status-label">队列</span>
+            <span class="sr-only">队列</span>
             <strong id="summaryQueue">0</strong>
           </div>
         </div>
@@ -616,7 +615,7 @@
             <svg viewBox="0 0 24 24"><path d="M4 5h16v2H4zm0 4h10v2H4zm0 4h16v2H4zm0 4h12v2H4z"/></svg>
           </span>
           <div class="status-metric">
-            <span class="status-label">已捕获</span>
+            <span class="sr-only">已捕获</span>
             <strong id="summaryCaptured">0</strong>
           </div>
         </div>
@@ -625,7 +624,7 @@
             <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10.012 10.012 0 0 0 12 2zm1 10.59 3.7 2.14-.96 1.66L11 13V7h2z"/></svg>
           </span>
           <div class="status-metric">
-            <span class="status-label">最近推送</span>
+            <span class="sr-only">最近推送</span>
             <span class="status-value value">—</span>
           </div>
         </div>

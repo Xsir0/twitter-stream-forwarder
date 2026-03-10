@@ -28,6 +28,62 @@ const state = {
   recentTweets: []
 };
 
+function normalizeTweetId(rawTweetId) {
+  if (rawTweetId == null) {
+    return null;
+  }
+  const value = String(rawTweetId).trim();
+  return value || null;
+}
+
+function isTweetCapturedLocally(tweetId, permalink) {
+  const normalizedId = normalizeTweetId(tweetId);
+  const normalizedPermalink = typeof permalink === 'string' ? permalink.trim() : null;
+
+  if (!normalizedId && !normalizedPermalink) {
+    return false;
+  }
+
+  if (normalizedId && state.seenTweetIds.has(normalizedId)) {
+    return true;
+  }
+
+  return state.recentTweets.some((tweet) => {
+    const existingId = normalizeTweetId(tweet?.tweetId);
+    if (normalizedId && existingId && existingId === normalizedId) {
+      return true;
+    }
+    const existingPermalink =
+      typeof tweet?.permalink === 'string' ? tweet.permalink.trim() : null;
+    if (normalizedPermalink && existingPermalink && existingPermalink === normalizedPermalink) {
+      return true;
+    }
+    return false;
+  });
+}
+
+function isTweetInRecentList(tweetId, permalink) {
+  const normalizedId = normalizeTweetId(tweetId);
+  const normalizedPermalink = typeof permalink === 'string' ? permalink.trim() : null;
+
+  if (!normalizedId && !normalizedPermalink) {
+    return false;
+  }
+
+  return state.recentTweets.some((tweet) => {
+    const existingId = normalizeTweetId(tweet?.tweetId);
+    if (normalizedId && existingId && existingId === normalizedId) {
+      return true;
+    }
+    const existingPermalink =
+      typeof tweet?.permalink === 'string' ? tweet.permalink.trim() : null;
+    if (normalizedPermalink && existingPermalink && existingPermalink === normalizedPermalink) {
+      return true;
+    }
+    return false;
+  });
+}
+
 async function loadConfig() {
   const stored = await chrome.storage.local.get({
     apiBaseUrl: '',
@@ -95,11 +151,22 @@ async function loadConfig() {
     persistQueue();
   }
   state.lastFlush = stored.lastFlush ?? null;
-  state.seenTweetIds = new Set(
-    Array.isArray(stored.seenTweetIds)
-      ? stored.seenTweetIds.slice(-MAX_SEEN_IDS)
-      : []
-  );
+  const seenIds = new Set();
+  if (Array.isArray(stored.seenTweetIds)) {
+    stored.seenTweetIds.forEach((value) => {
+      const normalizedValue = normalizeTweetId(value);
+      if (normalizedValue) {
+        seenIds.add(normalizedValue);
+      }
+    });
+  }
+  state.recentTweets.forEach((tweet) => {
+    const normalizedId = normalizeTweetId(tweet?.tweetId);
+    if (normalizedId) {
+      seenIds.add(normalizedId);
+    }
+  });
+  state.seenTweetIds = new Set(Array.from(seenIds).slice(-MAX_SEEN_IDS));
 
   ensureFlushTimer();
 }
@@ -324,7 +391,7 @@ function sanitizeTweetForIngest(rawTweet) {
   }
 
   const sanitized = {
-    tweetId: rawTweet.tweetId,
+    tweetId: normalizeTweetId(rawTweet.tweetId),
     permalink: rawTweet.permalink ?? null,
     capturedAt: rawTweet.capturedAt ?? new Date().toISOString(),
     author: rawTweet.author ? { ...rawTweet.author } : null,
@@ -337,7 +404,7 @@ function sanitizeTweetForIngest(rawTweet) {
     context: rawTweet.context ? { ...rawTweet.context } : null
   };
 
-  if (typeof sanitized.tweetId !== 'string' || !sanitized.tweetId.trim()) {
+  if (!sanitized.tweetId) {
     return null;
   }
 
@@ -380,7 +447,7 @@ async function ingestTweetForTranslation(rawTweet) {
 }
 
 function getRecentTweetByIdentifiers({ tweetId, permalink }) {
-  const trimmedId = typeof tweetId === 'string' ? tweetId.trim() : null;
+  const trimmedId = normalizeTweetId(tweetId);
   const trimmedPermalink = typeof permalink === 'string' ? permalink.trim() : null;
 
   return state.recentTweets.find((tweet) => {
@@ -400,7 +467,7 @@ function updateRecentTweetTranslation({ tweetId, permalink, translatedText, supp
     return false;
   }
 
-  const normalizedId = typeof tweetId === 'string' && tweetId.trim() ? tweetId.trim() : null;
+  const normalizedId = normalizeTweetId(tweetId);
   const normalizedPermalink =
     typeof permalink === 'string' && permalink.trim() ? permalink.trim() : null;
 
@@ -680,10 +747,11 @@ async function deleteStoredRecord(identifier, record) {
 }
 
 function trackSeenTweetId(tweetId) {
-  if (!tweetId) {
+  const normalized = normalizeTweetId(tweetId);
+  if (!normalized) {
     return false;
   }
-  if (state.seenTweetIds.has(tweetId)) {
+  if (state.seenTweetIds.has(normalized)) {
     return true;
   }
   if (state.seenTweetIds.size >= MAX_SEEN_IDS) {
@@ -693,7 +761,7 @@ function trackSeenTweetId(tweetId) {
       state.seenTweetIds.delete(first.value);
     }
   }
-  state.seenTweetIds.add(tweetId);
+  state.seenTweetIds.add(normalized);
   return false;
 }
 
@@ -704,11 +772,22 @@ function queueTweets(rawTweets, context) {
 
   const deduped = [];
   for (const tweet of rawTweets) {
-    const duplicate = tweet.tweetId ? trackSeenTweetId(tweet.tweetId) : false;
+    const normalizedTweetId = normalizeTweetId(tweet?.tweetId);
+    if (!normalizedTweetId) {
+      continue;
+    }
+    if (isTweetCapturedLocally(normalizedTweetId, tweet?.permalink ?? null)) {
+      continue;
+    }
+    const duplicate = trackSeenTweetId(normalizedTweetId);
     if (duplicate) {
       continue;
     }
-    deduped.push({ ...tweet, context: { ...context } });
+    deduped.push({
+      ...tweet,
+      tweetId: normalizedTweetId,
+      context: { ...context }
+    });
   }
 
   if (deduped.length === 0) {
@@ -736,8 +815,16 @@ function recordRecentTweets(tweets) {
     return;
   }
 
+  const deduped = tweets.filter((tweet) => {
+    const normalizedId = normalizeTweetId(tweet?.tweetId);
+    return !isTweetInRecentList(normalizedId, tweet?.permalink ?? null);
+  });
+  if (!deduped.length) {
+    return;
+  }
+
   state.recentTweets.push(
-    ...tweets.map((tweet) => ({
+    ...deduped.map((tweet) => ({
       ...tweet,
       context: tweet.context ? { ...tweet.context } : null,
       recordedAt: new Date().toISOString()

@@ -21,6 +21,70 @@
   let shouldScrollTop = false;
   let filterUsername = '';
   let filterText = '';
+  const masonryGap = 12;
+  const masonryMinWidth = 320;
+  let masonryRafId = 0;
+
+  function getMasonryColumns(containerWidth) {
+    return Math.max(1, Math.floor((containerWidth + masonryGap) / (masonryMinWidth + masonryGap)));
+  }
+
+  function layoutRecordCards() {
+    if (!listEl) {
+      return;
+    }
+
+    const cards = Array.from(listEl.querySelectorAll('.record'));
+    if (cards.length === 0) {
+      listEl.style.height = '';
+      return;
+    }
+
+    const containerWidth = listEl.clientWidth;
+    if (!containerWidth) {
+      listEl.style.height = '';
+      return;
+    }
+
+    const columnCount = getMasonryColumns(containerWidth);
+    const totalGap = Math.max(0, columnCount - 1) * masonryGap;
+    const cardWidth = Math.max(240, (containerWidth - totalGap) / columnCount);
+    const columnHeights = Array.from({ length: columnCount }, () => 0);
+
+    cards.forEach((card) => {
+      let shortestCol = 0;
+      for (let i = 1; i < columnHeights.length; i += 1) {
+        if (columnHeights[i] < columnHeights[shortestCol]) {
+          shortestCol = i;
+        }
+      }
+
+      const top = columnHeights[shortestCol];
+      const left = shortestCol * (cardWidth + masonryGap);
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+      card.style.width = `${cardWidth}px`;
+
+      const cardHeight = card.offsetHeight;
+      columnHeights[shortestCol] = top + cardHeight + masonryGap;
+    });
+
+    const contentHeight = columnHeights.reduce(
+      (acc, value) => (value > acc ? value : acc),
+      0
+    );
+    listEl.style.height = `${Math.max(contentHeight, 0)}px`;
+  }
+
+  function scheduleLayout() {
+    if (masonryRafId) {
+      return;
+    }
+    masonryRafId = requestAnimationFrame(() => {
+      masonryRafId = 0;
+      layoutRecordCards();
+    });
+  }
 
   function setStatus(message, isError = false) {
     statusEl.textContent = message;
@@ -70,6 +134,9 @@
     listEl.innerHTML = '';
     if (!Array.isArray(records) || records.length === 0) {
       emptyEl.hidden = false;
+      if (listEl) {
+        listEl.style.height = '';
+      }
       return;
     }
     emptyEl.hidden = true;
@@ -156,6 +223,7 @@
           htmlBlock.classList.toggle('expanded', expanded);
           htmlBlock.toggleAttribute('hidden', !expanded);
           toggle.textContent = expanded ? '收起 HTML 内容' : '展开 HTML 内容';
+          scheduleLayout();
         });
 
         actions.insertBefore(toggle, actions.firstChild);
@@ -198,6 +266,7 @@
     });
 
     listEl.appendChild(fragment);
+    scheduleLayout();
   }
 
   function updatePagerState() {
@@ -385,6 +454,12 @@
       console.error('history: failed to open options page', error);
       alert('无法打开设置页面，请从 chrome://extensions/ 手动打开。');
     });
+  });
+
+  window.addEventListener('resize', () => {
+    if (listEl?.children.length) {
+      scheduleLayout();
+    }
   });
 
   function applyFilters() {

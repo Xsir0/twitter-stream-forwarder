@@ -8,6 +8,7 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, inspect, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from . import models, schemas
@@ -32,6 +33,41 @@ _ensure_translated_text_column()
 app = FastAPI(title="Twitter Batch Receiver", version="0.1.0")
 
 logger = get_logger()
+
+
+def _ensure_tweet_id_unique_index() -> None:
+    inspector = inspect(engine)
+    if not any(
+        idx.get("name") == "uq_tweets_tweet_id" and idx.get("unique")
+        for idx in inspector.get_indexes("tweets")
+    ):
+        with engine.begin() as connection:
+            duplicate_id = connection.execute(
+                text(
+                    "SELECT tweet_id FROM tweets GROUP BY tweet_id HAVING COUNT(*) > 1 LIMIT 1"
+                )
+            ).fetchone()
+        if duplicate_id is not None:
+            logger.warning(
+                "skip creating unique index for tweets.tweet_id because duplicate data exists: %s",
+                duplicate_id[0],
+            )
+            return
+
+        with engine.begin() as connection:
+            connection.execute(
+                text("CREATE UNIQUE INDEX IF NOT EXISTS uq_tweets_tweet_id ON tweets (tweet_id)")
+            )
+
+
+def _normalize_tweet_id(raw_id: Any) -> str | None:
+    if raw_id is None:
+        return None
+    value = str(raw_id).strip()
+    return value or None
+
+
+_ensure_tweet_id_unique_index()
 
 DEFAULT_TRANSLATION_SUPPLIER = "siliconflow"
 DEFAULT_TRANSLATION_BASE_URL = "https://api.siliconflow.cn/v1/chat/completions"
@@ -111,9 +147,9 @@ def ingest_batch(
     db.flush()  # so batch.id is available for tweet rows
 
     incoming_ids = {
-        tweet.tweet_id.strip()
+        normalized_id
         for tweet in payload.tweets
-        if isinstance(tweet.tweet_id, str) and tweet.tweet_id.strip()
+        if (normalized_id := _normalize_tweet_id(tweet.tweet_id))
     }
     existing_ids: set[str] = set()
     if incoming_ids:
@@ -124,14 +160,14 @@ def ingest_batch(
             .all()
         }
 
+    has_tweet_id_unique_index = any(
+        idx.get("name") == "uq_tweets_tweet_id" and idx.get("unique")
+        for idx in inspect(engine).get_indexes("tweets")
+    )
     stored = 0
     seen_ids: set[str] = set()
     for tweet in payload.tweets:
-        normalized_id = (
-            tweet.tweet_id.strip()
-            if isinstance(tweet.tweet_id, str)
-            else tweet.tweet_id
-        )
+        normalized_id = _normalize_tweet_id(tweet.tweet_id)
         if not normalized_id:
             logger.warning("Skipping tweet without tweet_id")
             continue
@@ -144,37 +180,39 @@ def ingest_batch(
         metrics = tweet.metrics
         context = tweet.context
         media = tweet.media
-
-        db.add(
-            models.Tweet(
-                batch_id=batch.id,
-                tweet_id=normalized_id,
-                permalink=tweet.permalink,
-                captured_at=tweet.captured_at,
-                author_display_name=author.display_name if author else None,
-                author_username=author.username if author else None,
-                author_profile_url=author.profile_url if author else None,
-                author_avatar_url=author.avatar_url if author else None,
-                content_text=tweet.content.text if tweet.content else None,
-                content_html=tweet.content.html if tweet.content else None,
-                created_at=tweet.created_at,
-                language=tweet.language,
-                replies=metrics.replies if metrics else None,
-                retweets=metrics.retweets if metrics else None,
-                quotes=metrics.quotes if metrics else None,
-                likes=metrics.likes if metrics else None,
-                views=metrics.views if metrics else None,
-                media=json.dumps([item.model_dump(exclude_none=True) for item in media])
-                if media
-                else None,
-                quoted_tweet=json.dumps(tweet.quoted_tweet)
-                if tweet.quoted_tweet is not None
-                else None,
-                tab_id=context.tab_id if context else None,
-                page_url=context.page_url if context else None,
-            )
+        statement = sqlite_insert(models.Tweet).values(
+            batch_id=batch.id,
+            tweet_id=normalized_id,
+            permalink=tweet.permalink,
+            captured_at=tweet.captured_at,
+            author_display_name=author.display_name if author else None,
+            author_username=author.username if author else None,
+            author_profile_url=author.profile_url if author else None,
+            author_avatar_url=author.avatar_url if author else None,
+            content_text=tweet.content.text if tweet.content else None,
+            content_html=tweet.content.html if tweet.content else None,
+            created_at=tweet.created_at,
+            language=tweet.language,
+            replies=metrics.replies if metrics else None,
+            retweets=metrics.retweets if metrics else None,
+            quotes=metrics.quotes if metrics else None,
+            likes=metrics.likes if metrics else None,
+            views=metrics.views if metrics else None,
+            media=json.dumps([item.model_dump(exclude_none=True) for item in media])
+            if media
+            else None,
+            quoted_tweet=json.dumps(tweet.quoted_tweet)
+            if tweet.quoted_tweet is not None
+            else None,
+            tab_id=context.tab_id if context else None,
+            page_url=context.page_url if context else None,
         )
-        stored += 1
+        if has_tweet_id_unique_index:
+            statement = statement.on_conflict_do_nothing(index_elements=["tweet_id"])
+
+        result = db.execute(statement)
+        if result.rowcount and result.rowcount > 0:
+            stored += 1
 
     batch.count = stored
     db.commit()

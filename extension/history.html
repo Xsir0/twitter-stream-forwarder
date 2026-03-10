@@ -104,10 +104,18 @@
         color: #f4212e;
       }
       .record-list {
-        display: grid;
-        gap: 12px;
+        position: relative;
+        min-height: 200px;
       }
+
       .record {
+        position: absolute;
+        top: 0;
+        left: 0;
+        margin: 0;
+        width: 100%;
+        overflow: hidden;
+        box-sizing: border-box;
         background: #fff;
         border: 1px solid #e1e8ed;
         border-radius: 12px;
@@ -116,15 +124,20 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        position: relative;
       }
       .record header {
         position: absolute;
         top: 8px;
         right: 12px;
+        left: 12px;
         padding: 0;
         border: none;
         background: none;
+        display: flex;
+        justify-content: flex-end;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 4px;
       }
       .record-title {
         font-size: 1rem;
@@ -137,6 +150,7 @@
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
+        word-break: break-word;
       }
       .author-tag {
         display: inline-flex;
@@ -219,6 +233,8 @@
       }
       .record-body-text {
         color: #536471;
+        word-break: break-word;
+        overflow-wrap: anywhere;
       }
       .record-actions {
         display: flex;

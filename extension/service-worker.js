@@ -60,6 +60,7 @@ const state = {
   },
   relay: createDefaultRelayState(),
   captureJob: createDefaultCaptureJobState(),
+  captureExport: createDefaultCaptureExportState(),
   seenTweetIds: new Set(),
   lastFlush: null,
   recentTweets: []
@@ -94,11 +95,28 @@ function createDefaultCaptureJobState() {
     capturedCount: 0,
     scrollCount: 0,
     idleStreak: 0,
+    bottomStreak: 0,
     lastProgressAt: null,
     lastError: null,
     completionReason: null,
     pageUrl: null,
-    pageTitle: null
+    pageTitle: null,
+    exportOnComplete: false,
+    exportReady: false,
+    exportTweetCount: 0
+  };
+}
+
+function createDefaultCaptureExportState() {
+  return {
+    jobId: null,
+    surface: null,
+    startedAt: null,
+    completedAt: null,
+    status: 'idle',
+    error: null,
+    tweets: [],
+    tweetKeys: new Set()
   };
 }
 
@@ -343,6 +361,11 @@ async function loadConfig() {
 function normalizePositiveInt(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function normalizeNonNegativeInt(value, fallback) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function normalizeBoolean(value, fallback) {
@@ -758,6 +781,84 @@ function ensureLocalCaptureSupport() {
   }
 }
 
+function resetCaptureExport(job) {
+  if (!job?.exportOnComplete) {
+    state.captureExport = createDefaultCaptureExportState();
+    return;
+  }
+
+  state.captureExport = {
+    ...createDefaultCaptureExportState(),
+    jobId: job.jobId,
+    surface: job.surface,
+    startedAt: job.startedAt,
+    status: 'running'
+  };
+}
+
+function getCaptureExportKey(tweet) {
+  const tweetId = normalizeTweetId(tweet?.tweetId);
+  if (tweetId) {
+    return `id:${tweetId}`;
+  }
+  const permalink = typeof tweet?.permalink === 'string' ? tweet.permalink.trim() : '';
+  return permalink ? `url:${permalink}` : null;
+}
+
+function appendCaptureExportTweets(rawTweets, context) {
+  if (
+    !state.captureJob.exportOnComplete ||
+    !state.captureJob.jobId ||
+    state.captureExport.jobId !== state.captureJob.jobId ||
+    context?.jobId !== state.captureJob.jobId ||
+    !Array.isArray(rawTweets) ||
+    rawTweets.length === 0
+  ) {
+    return 0;
+  }
+
+  const recordedAt = new Date().toISOString();
+  let appended = 0;
+  for (const rawTweet of rawTweets) {
+    if (
+      state.captureJob.maxTweets > 0 &&
+      state.captureExport.tweets.length >= state.captureJob.maxTweets
+    ) {
+      break;
+    }
+
+    const key = getCaptureExportKey(rawTweet);
+    if (!key || state.captureExport.tweetKeys.has(key)) {
+      continue;
+    }
+
+    const normalizedTweetId = normalizeTweetId(rawTweet?.tweetId);
+    state.captureExport.tweetKeys.add(key);
+    state.captureExport.tweets.push({
+      ...rawTweet,
+      tweetId: normalizedTweetId,
+      context: { ...context },
+      recordedAt
+    });
+    appended += 1;
+  }
+
+  return appended;
+}
+
+function getCaptureExportTweets(jobId) {
+  const requestedJobId = typeof jobId === 'string' && jobId.trim() ? jobId.trim() : state.captureJob.jobId;
+  if (!requestedJobId || requestedJobId !== state.captureExport.jobId) {
+    throw new Error('当前没有可导出的 Bookmarks 采集结果');
+  }
+
+  return state.captureExport.tweets.slice();
+}
+
+function getCurrentBookmarkTweets() {
+  return state.recentTweets.filter((tweet) => inferRelayTweetSurface(tweet) === 'bookmarks');
+}
+
 async function sendCaptureCommandToTab(tabId, payload, attempts = 8) {
   let lastError = null;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -784,11 +885,13 @@ async function startCaptureJob(options = {}) {
   }
 
   const surface = normalizeCaptureSurface(options.surface);
-  const maxTweets = normalizePositiveInt(options.maxTweets, DEFAULT_CAPTURE_MAX_TWEETS);
-  const maxDurationSec = normalizePositiveInt(
-    options.maxDurationSec,
-    DEFAULT_CAPTURE_MAX_DURATION_SEC
-  );
+  const exportOnComplete = Boolean(options.exportOnComplete);
+  const maxTweets = exportOnComplete
+    ? normalizeNonNegativeInt(options.maxTweets, 0)
+    : normalizePositiveInt(options.maxTweets, DEFAULT_CAPTURE_MAX_TWEETS);
+  const maxDurationSec = exportOnComplete
+    ? normalizeNonNegativeInt(options.maxDurationSec, 0)
+    : normalizePositiveInt(options.maxDurationSec, DEFAULT_CAPTURE_MAX_DURATION_SEC);
   const targetUrl = resolveCaptureTargetUrl(surface);
   const navigateResult = await runBridgeCommand({
     command: 'navigate',
@@ -815,8 +918,12 @@ async function startCaptureJob(options = {}) {
     maxTweets,
     maxDurationSec,
     pageUrl: navigateResult?.tab?.url || targetUrl,
-    pageTitle: navigateResult?.tab?.title || null
+    pageTitle: navigateResult?.tab?.title || null,
+    exportOnComplete,
+    exportReady: false,
+    exportTweetCount: 0
   };
+  resetCaptureExport(state.captureJob);
   persistCaptureJob();
   notifyCaptureJobUpdated('captureJobStarting');
 
@@ -825,7 +932,8 @@ async function startCaptureJob(options = {}) {
     jobId: state.captureJob.jobId,
     surface,
     maxTweets,
-    maxDurationSec
+    maxDurationSec,
+    exportOnComplete
   });
 
   updateCaptureJob(
@@ -889,7 +997,18 @@ async function stopCaptureJob(reason = 'manual_stop') {
     }).catch(() => {});
   }
 
-  updateCaptureJob({ status: 'stopped', completionReason: reason }, 'captureJobStopped');
+  updateCaptureJob(
+    {
+      status: 'stopped',
+      completionReason: reason,
+      exportReady: Boolean(state.captureJob.exportOnComplete && reason === 'max_tweets_reached'),
+      exportTweetCount:
+        state.captureExport.jobId === current.jobId
+          ? state.captureExport.tweets.length
+          : state.captureJob.exportTweetCount
+    },
+    'captureJobStopped'
+  );
   return snapshotCaptureJob();
 }
 
@@ -1001,6 +1120,9 @@ function applyCaptureJobProgress(message, sender) {
       idleStreak: Number.isFinite(message.idleStreak)
         ? message.idleStreak
         : state.captureJob.idleStreak,
+      bottomStreak: Number.isFinite(message.bottomStreak)
+        ? message.bottomStreak
+        : state.captureJob.bottomStreak,
       lastProgressAt: new Date().toISOString(),
       pageUrl: typeof message.pageUrl === 'string' ? message.pageUrl : state.captureJob.pageUrl,
       pageTitle:
@@ -1015,12 +1137,24 @@ function finalizeCaptureJob(message, sender) {
     return;
   }
 
+  const status = normalizeCaptureJobStatus(message.status);
+  const completionReason =
+    typeof message.reason === 'string' ? message.reason : state.captureJob.completionReason;
+  const exportReady = Boolean(
+    state.captureJob.exportOnComplete &&
+      (status === 'completed' || completionReason === 'max_tweets_reached')
+  );
+  if (state.captureExport.jobId === state.captureJob.jobId) {
+    state.captureExport.status = status;
+    state.captureExport.completedAt = new Date().toISOString();
+    state.captureExport.error = typeof message.error === 'string' ? message.error : null;
+  }
+
   updateCaptureJob(
     {
-      status: normalizeCaptureJobStatus(message.status),
+      status,
       tabId: sender.tab?.id ?? state.captureJob.tabId,
-      completionReason:
-        typeof message.reason === 'string' ? message.reason : state.captureJob.completionReason,
+      completionReason,
       lastError: typeof message.error === 'string' ? message.error : state.captureJob.lastError,
       scrollCount: Number.isFinite(message.scrollCount)
         ? message.scrollCount
@@ -1028,10 +1162,18 @@ function finalizeCaptureJob(message, sender) {
       idleStreak: Number.isFinite(message.idleStreak)
         ? message.idleStreak
         : state.captureJob.idleStreak,
+      bottomStreak: Number.isFinite(message.bottomStreak)
+        ? message.bottomStreak
+        : state.captureJob.bottomStreak,
       lastProgressAt: new Date().toISOString(),
       pageUrl: typeof message.pageUrl === 'string' ? message.pageUrl : state.captureJob.pageUrl,
       pageTitle:
-        typeof message.pageTitle === 'string' ? message.pageTitle : state.captureJob.pageTitle
+        typeof message.pageTitle === 'string' ? message.pageTitle : state.captureJob.pageTitle,
+      exportReady,
+      exportTweetCount:
+        state.captureExport.jobId === state.captureJob.jobId
+          ? state.captureExport.tweets.length
+          : state.captureJob.exportTweetCount
     },
     'captureJobFinished'
   );
@@ -2293,7 +2435,7 @@ function trackSeenTweetId(tweetId) {
 
 function queueTweets(rawTweets, context) {
   if (!Array.isArray(rawTweets) || rawTweets.length === 0) {
-    return 0;
+    return [];
   }
 
   const deduped = [];
@@ -2317,13 +2459,13 @@ function queueTweets(rawTweets, context) {
   }
 
   if (deduped.length === 0) {
-    return 0;
+    return [];
   }
 
-  recordRecentTweets(deduped);
+  const recordedTweets = recordRecentTweets(deduped);
 
   if (!canPushToBackend()) {
-    return deduped.length;
+    return recordedTweets;
   }
 
   state.queue.push(...deduped);
@@ -2335,12 +2477,12 @@ function queueTweets(rawTweets, context) {
     ensureFlushTimer();
   }
 
-  return deduped.length;
+  return recordedTweets;
 }
 
 function recordRecentTweets(tweets) {
   if (!Array.isArray(tweets) || tweets.length === 0) {
-    return;
+    return [];
   }
 
   const deduped = tweets.filter((tweet) => {
@@ -2348,16 +2490,15 @@ function recordRecentTweets(tweets) {
     return !isTweetInRecentList(normalizedId, tweet?.permalink ?? null);
   });
   if (!deduped.length) {
-    return;
+    return [];
   }
 
-  state.recentTweets.push(
-    ...deduped.map((tweet) => ({
-      ...tweet,
-      context: tweet.context ? { ...tweet.context } : null,
-      recordedAt: new Date().toISOString()
-    }))
-  );
+  const recordedTweets = deduped.map((tweet) => ({
+    ...tweet,
+    context: tweet.context ? { ...tweet.context } : null,
+    recordedAt: new Date().toISOString()
+  }));
+  state.recentTweets.push(...recordedTweets);
 
   trimRecentTweetsToLimit();
 
@@ -2368,6 +2509,8 @@ function recordRecentTweets(tweets) {
       lastSyncError: error instanceof Error ? error.message : String(error)
     });
   });
+
+  return recordedTweets;
 }
 
 async function flushQueue(reason) {
@@ -2487,18 +2630,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       surface: isCaptureTab ? state.captureJob.surface : null,
       jobId: isCaptureTab ? state.captureJob.jobId : null
     };
-    const acceptedCount = queueTweets(message.tweets, tabContext);
-    if (acceptedCount > 0 && isCaptureTab) {
-      const nextCapturedCount = state.captureJob.capturedCount + acceptedCount;
+    const exportCount = isCaptureTab ? appendCaptureExportTweets(message.tweets, tabContext) : 0;
+    const acceptedTweets = queueTweets(message.tweets, tabContext);
+    const acceptedCount = acceptedTweets.length;
+    if ((acceptedCount > 0 || exportCount > 0) && isCaptureTab) {
+      const captureIncrement = state.captureJob.exportOnComplete ? exportCount : acceptedCount;
+      const nextCapturedCount = state.captureJob.capturedCount + captureIncrement;
       updateCaptureJob(
         {
           capturedCount: nextCapturedCount,
-          lastProgressAt: new Date().toISOString()
+          lastProgressAt: new Date().toISOString(),
+          exportTweetCount:
+            state.captureExport.jobId === state.captureJob.jobId
+              ? state.captureExport.tweets.length
+              : state.captureJob.exportTweetCount
         },
         'captureJobTweets'
       );
 
-      if (nextCapturedCount >= state.captureJob.maxTweets && state.captureJob.status === 'running') {
+      if (
+        state.captureJob.maxTweets > 0 &&
+        nextCapturedCount >= state.captureJob.maxTweets &&
+        state.captureJob.status === 'running'
+      ) {
         stopCaptureJob('max_tweets_reached').catch((error) => {
           console.warn('Failed to stop capture job after reaching max tweets:', error);
         });
@@ -2958,6 +3112,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error) => {
         sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
       });
+    return true;
+  }
+
+  if (message.type === 'captureJobGetExport') {
+    try {
+      sendResponse({
+        ok: true,
+        job: snapshotCaptureJob(),
+        tweets: getCaptureExportTweets(message.jobId)
+      });
+    } catch (error) {
+      sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+    return true;
+  }
+
+  if (message.type === 'captureExportCurrentBookmarks') {
+    sendResponse({
+      ok: true,
+      tweets: getCurrentBookmarkTweets()
+    });
     return true;
   }
 

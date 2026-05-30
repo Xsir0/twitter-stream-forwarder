@@ -33,8 +33,11 @@
   const captureDetailEl = document.getElementById('captureDetail');
   const captureMaxTweetsInput = document.getElementById('captureMaxTweets');
   const captureMaxDurationInput = document.getElementById('captureMaxDurationSec');
+  const captureExportLimitInput = document.getElementById('captureExportLimit');
   const captureStartHomeBtn = document.getElementById('captureStartHome');
   const captureStartBookmarksBtn = document.getElementById('captureStartBookmarks');
+  const captureExportBookmarksBtn = document.getElementById('captureExportBookmarks');
+  const captureExportCurrentBookmarksBtn = document.getElementById('captureExportCurrentBookmarks');
   const capturePauseBtn = document.getElementById('capturePause');
   const captureResumeBtn = document.getElementById('captureResume');
   const captureStopBtn = document.getElementById('captureStop');
@@ -45,8 +48,10 @@
   let allTweets = [];
   let searchKeyword = '';
   let currentCaptureJob = null;
+  let pendingExportJobId = null;
   const expandedTweetKeys = new Set();
   const translatingTweetKeys = new Set();
+  const downloadedExportJobIds = new Set();
   const THEME_STORAGE_KEY = 'tsfTheme';
   let currentTheme = null;
 
@@ -793,9 +798,10 @@
       if (!job?.jobId) {
         captureSummaryEl.textContent = '尚未启动自动采集任务。';
       } else {
-        captureSummaryEl.textContent = `${formatCaptureJobStatus(status)} · 已抓取 ${
-          job.capturedCount ?? 0
-        } 条`;
+        const count = job.exportOnComplete
+          ? job.exportTweetCount ?? job.capturedCount ?? 0
+          : job.capturedCount ?? 0;
+        captureSummaryEl.textContent = `${formatCaptureJobStatus(status)} · 已抓取 ${count} 条`;
       }
     }
 
@@ -808,7 +814,7 @@
     if (captureProgressEl) {
       captureProgressEl.textContent = `进度：滚动 ${job?.scrollCount ?? 0} 次 · 空转 ${
         job?.idleStreak ?? 0
-      } 次`;
+      } 次 · 底部 ${job?.bottomStreak ?? 0} 次`;
     }
 
     if (captureDetailEl) {
@@ -821,6 +827,9 @@
         }
         if (job.completionReason) {
           pieces.push(`结束原因 ${job.completionReason}`);
+        }
+        if (job.exportOnComplete) {
+          pieces.push(job.exportReady ? 'JSON 已准备下载' : '完成后自动导出 JSON');
         }
         if (job.lastError) {
           pieces.push(`错误 ${job.lastError}`);
@@ -837,6 +846,12 @@
     if (captureStartBookmarksBtn) {
       captureStartBookmarksBtn.disabled = !canStart;
     }
+    if (captureExportBookmarksBtn) {
+      captureExportBookmarksBtn.disabled = !canStart;
+    }
+    if (captureExportCurrentBookmarksBtn) {
+      captureExportCurrentBookmarksBtn.disabled = false;
+    }
     if (capturePauseBtn) {
       capturePauseBtn.disabled = !canPause;
     }
@@ -846,6 +861,8 @@
     if (captureStopBtn) {
       captureStopBtn.disabled = !canStop;
     }
+
+    maybeDownloadCaptureExport(job);
   }
 
   async function loadCaptureJobStatus() {
@@ -878,13 +895,113 @@
     } catch (error) {
       console.error('sidepanel: capture job action failed', error);
       alert(`自动采集操作失败：${error instanceof Error ? error.message : String(error)}`);
-      await loadCaptureJobStatus();
       return null;
     } finally {
-      if (button) {
-        button.disabled = false;
+      await loadCaptureJobStatus();
+    }
+  }
+
+  function buildExportFilename(job) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const suffix = job?.jobId ? `-${job.jobId}` : '';
+    return `twitter-bookmarks-export${suffix}-${stamp}.json`;
+  }
+
+  function downloadJsonFile(filename, value) {
+    const blob = new Blob([JSON.stringify(value, null, 2)], {
+      type: 'application/json'
+    });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+
+  function readExportLimit() {
+    const rawValue = captureExportLimitInput?.value;
+    if (!rawValue) {
+      return 0;
+    }
+    const parsed = Number(rawValue);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error('导出条数上限必须是 0 或正整数');
+    }
+    return parsed;
+  }
+
+  async function fetchCaptureExportTweets(job) {
+    const response = await chrome.runtime.sendMessage({
+      type: 'captureJobGetExport',
+      jobId: job.jobId
+    });
+    if (!response?.ok) {
+      throw new Error(response?.error || '未知错误');
+    }
+
+    return Array.isArray(response.tweets) ? response.tweets : [];
+  }
+
+  async function downloadCaptureExport(job) {
+    if (!job?.jobId || downloadedExportJobIds.has(job.jobId)) {
+      return;
+    }
+
+    const tweets = await fetchCaptureExportTweets(job);
+    downloadJsonFile(buildExportFilename(job), tweets);
+    downloadedExportJobIds.add(job.jobId);
+    pendingExportJobId = null;
+
+    if (captureDetailEl) {
+      captureDetailEl.textContent = `Bookmarks JSON 已导出 ${tweets.length} 条。`;
+    }
+  }
+
+  async function downloadCurrentBookmarksExport() {
+    let tweets = null;
+    let filenameJob = { jobId: 'current-bookmarks' };
+    if (currentCaptureJob?.exportOnComplete && currentCaptureJob.jobId) {
+      try {
+        tweets = await fetchCaptureExportTweets(currentCaptureJob);
+        filenameJob = { jobId: `${currentCaptureJob.jobId}-manual` };
+      } catch (error) {
+        console.warn('sidepanel: current capture export unavailable, falling back to cache', error);
       }
     }
+
+    if (!tweets) {
+      const response = await chrome.runtime.sendMessage({ type: 'captureExportCurrentBookmarks' });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      tweets = Array.isArray(response.tweets) ? response.tweets : [];
+    }
+
+    downloadJsonFile(buildExportFilename(filenameJob), tweets);
+
+    if (captureDetailEl) {
+      captureDetailEl.textContent = `Bookmarks JSON 已手动导出 ${tweets.length} 条。`;
+    }
+  }
+
+  function maybeDownloadCaptureExport(job) {
+    if (
+      !job?.jobId ||
+      !job.exportOnComplete ||
+      !job.exportReady ||
+      pendingExportJobId !== job.jobId ||
+      downloadedExportJobIds.has(job.jobId)
+    ) {
+      return;
+    }
+
+    downloadCaptureExport(job).catch((error) => {
+      console.error('sidepanel: failed to download capture export', error);
+      alert(`Bookmarks 导出失败：${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   async function loadBridgeStatus() {
@@ -1125,6 +1242,41 @@
       },
       captureStartBookmarksBtn
     );
+  });
+
+  captureExportBookmarksBtn?.addEventListener('click', async () => {
+    pendingExportJobId = null;
+    try {
+      const exportLimit = readExportLimit();
+      const job = await sendCaptureJobAction(
+        {
+          type: 'captureJobStart',
+          surface: 'bookmarks',
+          maxTweets: exportLimit,
+          maxDurationSec: 0,
+          exportOnComplete: true
+        },
+        captureExportBookmarksBtn
+      );
+      if (job?.jobId) {
+        pendingExportJobId = job.jobId;
+        maybeDownloadCaptureExport(job);
+      }
+    } catch (error) {
+      alert(`Bookmarks 导出失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+
+  captureExportCurrentBookmarksBtn?.addEventListener('click', async () => {
+    captureExportCurrentBookmarksBtn.disabled = true;
+    try {
+      await downloadCurrentBookmarksExport();
+    } catch (error) {
+      console.error('sidepanel: current bookmarks export failed', error);
+      alert(`Bookmarks 导出失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      captureExportCurrentBookmarksBtn.disabled = false;
+    }
   });
 
   capturePauseBtn?.addEventListener('click', async () => {

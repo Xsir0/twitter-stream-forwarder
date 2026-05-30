@@ -845,10 +845,16 @@
             最大时长（秒）
             <input id="captureMaxDurationSec" type="number" min="10" step="10" value="180" />
           </label>
+          <label>
+            导出条数上限
+            <input id="captureExportLimit" type="number" min="0" step="1" placeholder="0 为不限" />
+          </label>
         </div>
         <div class="capture-actions">
           <button id="captureStartHome" class="capture-button" type="button">开始 Home</button>
           <button id="captureStartBookmarks" class="capture-button" type="button">开始 Bookmarks</button>
+          <button id="captureExportBookmarks" class="capture-button" type="button">导出 Bookmarks JSON</button>
+          <button id="captureExportCurrentBookmarks" class="capture-button" type="button">手动导出当前 Bookmarks</button>
           <button id="capturePause" class="capture-button" type="button">暂停</button>
           <button id="captureResume" class="capture-button" type="button">继续</button>
           <button id="captureStop" class="capture-button" type="button">停止</button>

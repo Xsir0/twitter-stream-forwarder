@@ -13,6 +13,7 @@
   const PROMOTED_KEYWORDS = ['promoted', '推广', '广告', '赞助', 'sponsored'];
   const AUTO_CAPTURE_SCROLL_DELAY_MS = 1400;
   const AUTO_CAPTURE_IDLE_STREAK_LIMIT = 6;
+  const AUTO_CAPTURE_BOTTOM_STREAK_LIMIT = 2;
   const SYNC_CAPTURE_DEFAULT_TIMEOUT_SEC = 20;
   const SYNC_CAPTURE_MIN_TIMEOUT_SEC = 5;
   const SYNC_CAPTURE_MAX_TIMEOUT_SEC = 120;
@@ -28,10 +29,14 @@
     paused: false,
     maxTweets: 0,
     maxDurationMs: 0,
+    exportOnComplete: false,
     startedAt: 0,
     scrollCount: 0,
     idleStreak: 0,
+    bottomStreak: 0,
     lastArticleCount: 0,
+    lastScrollY: 0,
+    lastScrollHeight: 0,
     loopTimerId: null
   };
 
@@ -173,6 +178,7 @@
       paused: autoCapture.paused,
       scrollCount: autoCapture.scrollCount,
       idleStreak: autoCapture.idleStreak,
+      bottomStreak: autoCapture.bottomStreak,
       startedAt: autoCapture.startedAt ? new Date(autoCapture.startedAt).toISOString() : null,
       pageUrl: window.location.href,
       pageTitle: document.title
@@ -192,6 +198,33 @@
     ).length;
   }
 
+  function getPageScrollMetrics() {
+    const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+    const scrollHeight = Math.max(
+      document.documentElement.scrollHeight || 0,
+      document.body?.scrollHeight || 0
+    );
+    const remaining = Math.max(0, scrollHeight - (scrollY + viewportHeight));
+    return {
+      scrollY,
+      scrollHeight,
+      viewportHeight,
+      remaining,
+      nearBottom: remaining <= Math.max(240, viewportHeight * 0.35)
+    };
+  }
+
+  async function captureVisibleTweetsForJob() {
+    const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]')).filter(
+      (article) => !isNestedTweetArticle(article)
+    );
+    for (const article of articles) {
+      await processArticle(article);
+    }
+    await flushPendingTweets();
+  }
+
   async function sendAutoCaptureProgress(status = autoCapture.paused ? 'paused' : 'running') {
     if (!autoCapture.jobId) {
       return;
@@ -205,6 +238,7 @@
         surface: autoCapture.surface,
         scrollCount: autoCapture.scrollCount,
         idleStreak: autoCapture.idleStreak,
+        bottomStreak: autoCapture.bottomStreak,
         visibleTweetCount: getTopLevelTweetCount(),
         pageUrl: window.location.href,
         pageTitle: document.title
@@ -217,6 +251,7 @@
     clearAutoCaptureTimer();
     autoCapture.active = false;
     autoCapture.paused = false;
+    await flushPendingTweets();
 
     await chrome.runtime
       .sendMessage({
@@ -227,6 +262,7 @@
         surface: snapshot.surface,
         scrollCount: snapshot.scrollCount,
         idleStreak: snapshot.idleStreak,
+        bottomStreak: snapshot.bottomStreak,
         visibleTweetCount: getTopLevelTweetCount(),
         pageUrl: window.location.href,
         pageTitle: document.title
@@ -250,6 +286,7 @@
     }
 
     const previousCount = getTopLevelTweetCount();
+    const previousMetrics = getPageScrollMetrics();
     window.scrollBy({
       top: Math.max(window.innerHeight * 0.92, 720),
       behavior: 'smooth'
@@ -259,14 +296,32 @@
     clearAutoCaptureTimer();
     autoCapture.loopTimerId = window.setTimeout(async () => {
       const currentCount = getTopLevelTweetCount();
-      if (currentCount <= previousCount) {
+      const currentMetrics = getPageScrollMetrics();
+      const articleCountDidNotGrow = currentCount <= previousCount;
+      const scrollDidNotAdvance =
+        currentMetrics.scrollY <= previousMetrics.scrollY + 8 &&
+        currentMetrics.scrollHeight <= previousMetrics.scrollHeight + 16;
+
+      if (articleCountDidNotGrow && scrollDidNotAdvance) {
         autoCapture.idleStreak += 1;
       } else {
         autoCapture.idleStreak = 0;
       }
+      if (currentMetrics.nearBottom && scrollDidNotAdvance) {
+        autoCapture.bottomStreak += 1;
+      } else if (!currentMetrics.nearBottom) {
+        autoCapture.bottomStreak = 0;
+      }
       autoCapture.lastArticleCount = currentCount;
+      autoCapture.lastScrollY = currentMetrics.scrollY;
+      autoCapture.lastScrollHeight = currentMetrics.scrollHeight;
 
       await sendAutoCaptureProgress();
+
+      if (autoCapture.bottomStreak >= AUTO_CAPTURE_BOTTOM_STREAK_LIMIT) {
+        await finishAutoCapture('completed', 'bottom_reached');
+        return;
+      }
 
       if (autoCapture.idleStreak >= AUTO_CAPTURE_IDLE_STREAK_LIMIT) {
         await finishAutoCapture('completed', 'idle_streak_reached');
@@ -292,11 +347,17 @@
     autoCapture.paused = false;
     autoCapture.maxTweets = Number.parseInt(message.maxTweets, 10) || 0;
     autoCapture.maxDurationMs = (Number.parseInt(message.maxDurationSec, 10) || 0) * 1000;
+    autoCapture.exportOnComplete = Boolean(message.exportOnComplete);
     autoCapture.startedAt = Date.now();
     autoCapture.scrollCount = 0;
     autoCapture.idleStreak = 0;
+    autoCapture.bottomStreak = 0;
     autoCapture.lastArticleCount = getTopLevelTweetCount();
+    const metrics = getPageScrollMetrics();
+    autoCapture.lastScrollY = metrics.scrollY;
+    autoCapture.lastScrollHeight = metrics.scrollHeight;
 
+    await captureVisibleTweetsForJob();
     await sendAutoCaptureProgress('running');
     runAutoCaptureStep().catch((error) => {
       finishAutoCapture('error', error instanceof Error ? error.message : String(error)).catch(() => {});

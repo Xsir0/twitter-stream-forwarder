@@ -354,6 +354,169 @@
         padding: 10px 12px 18px;
       }
 
+      .bridge-panel {
+        max-width: 880px;
+        margin: 0 auto 12px;
+        padding: 12px 13px;
+        border-radius: 16px;
+        border: 1px solid var(--surface-border);
+        background: var(--surface-color);
+        box-shadow: var(--card-shadow);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .bridge-panel-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .bridge-label {
+        font-size: 0.68rem;
+        color: var(--text-muted);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .bridge-summary {
+        margin-top: 3px;
+        font-size: 0.9rem;
+        color: var(--text-primary);
+      }
+
+      .bridge-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .bridge-pill {
+        display: inline-flex;
+        align-items: center;
+        min-height: 28px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: var(--chip-bg);
+        color: var(--text-secondary);
+        font-size: 0.74rem;
+      }
+
+      .bridge-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+
+      .bridge-button {
+        border: 1px solid transparent;
+        border-radius: 999px;
+        padding: 6px 10px;
+        font-size: 0.74rem;
+        line-height: 1;
+        background: var(--chip-bg);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+      }
+
+      .bridge-button:hover:not(:disabled) {
+        transform: translateY(-1px);
+        background: var(--chip-hover-bg);
+        border-color: var(--surface-border);
+      }
+
+      .bridge-button:disabled {
+        cursor: progress;
+        opacity: 0.62;
+      }
+
+      .bridge-error {
+        margin: 0;
+        color: var(--danger-text);
+      }
+
+      .bridge-history {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .bridge-history-item {
+        font-size: 0.72rem;
+        color: var(--text-secondary);
+        line-height: 1.35;
+      }
+
+      .capture-panel {
+        max-width: 880px;
+        margin: 0 auto 12px;
+        padding: 12px 13px;
+        border-radius: 16px;
+        border: 1px solid var(--surface-border);
+        background: var(--surface-color);
+        box-shadow: var(--card-shadow);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .capture-config {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .capture-config label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 120px;
+        font-size: 0.72rem;
+        color: var(--text-secondary);
+      }
+
+      .capture-config input {
+        border: 1px solid var(--surface-border);
+        border-radius: 10px;
+        padding: 7px 9px;
+        background: var(--surface-strong);
+        color: var(--text-primary);
+      }
+
+      .capture-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .capture-button {
+        border: 1px solid transparent;
+        border-radius: 999px;
+        padding: 6px 10px;
+        font-size: 0.74rem;
+        line-height: 1;
+        background: var(--chip-bg);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+      }
+
+      .capture-button:hover:not(:disabled) {
+        transform: translateY(-1px);
+        background: var(--chip-hover-bg);
+        border-color: var(--surface-border);
+      }
+
+      .capture-button:disabled {
+        cursor: progress;
+        opacity: 0.62;
+      }
+
       #tweetList {
         display: flex;
         flex-direction: column;
@@ -639,6 +802,63 @@
       </div>
     </header>
     <main>
+      <section id="bridgePanel" class="bridge-panel" aria-live="polite">
+        <div class="bridge-panel-header">
+          <div>
+            <div class="bridge-label">Browser Bridge</div>
+            <div id="bridgeSummary" class="bridge-summary">正在读取 Bridge 状态…</div>
+          </div>
+          <div class="bridge-actions">
+            <button id="bridgeRefresh" class="bridge-button" type="button">刷新</button>
+            <button id="bridgeFocusManaged" class="bridge-button" type="button">查看托管</button>
+            <button id="bridgeClearHistory" class="bridge-button" type="button">清历史</button>
+            <button id="bridgeSmokeTest" class="bridge-button" type="button">自检</button>
+            <button id="bridgeOpenX" class="bridge-button" type="button">打开 X</button>
+          </div>
+        </div>
+        <div class="bridge-meta">
+          <span id="bridgeDefaultTarget" class="bridge-pill">默认目标：—</span>
+          <span id="bridgeManagedTab" class="bridge-pill">托管标签页：—</span>
+          <span id="bridgeRelayState" class="bridge-pill">HTTP Relay：—</span>
+          <span id="bridgeRelaySync" class="bridge-pill">最近同步：—</span>
+        </div>
+        <p id="bridgeLastCommand" class="note">最近命令：—</p>
+        <p id="bridgeRelayDetail" class="note">Relay 详情：当前仍是纯扩展本地模式。</p>
+        <p id="bridgeSmokeSummary" class="note">最近自检：尚未运行。</p>
+        <p id="bridgeSmokeAdvice" class="note">自检建议：运行后会显示下一步动作。</p>
+        <div id="bridgeHistoryList" class="bridge-history" aria-label="最近 Bridge 历史"></div>
+        <p id="bridgeError" class="note bridge-error" hidden></p>
+      </section>
+      <section id="capturePanel" class="capture-panel" aria-live="polite">
+        <div class="bridge-panel-header">
+          <div>
+            <div class="bridge-label">Auto Capture</div>
+            <div id="captureSummary" class="bridge-summary">尚未启动自动采集任务。</div>
+          </div>
+        </div>
+        <div class="capture-config">
+          <label>
+            最大推文数
+            <input id="captureMaxTweets" type="number" min="1" step="1" value="80" />
+          </label>
+          <label>
+            最大时长（秒）
+            <input id="captureMaxDurationSec" type="number" min="10" step="10" value="180" />
+          </label>
+        </div>
+        <div class="capture-actions">
+          <button id="captureStartHome" class="capture-button" type="button">开始 Home</button>
+          <button id="captureStartBookmarks" class="capture-button" type="button">开始 Bookmarks</button>
+          <button id="capturePause" class="capture-button" type="button">暂停</button>
+          <button id="captureResume" class="capture-button" type="button">继续</button>
+          <button id="captureStop" class="capture-button" type="button">停止</button>
+        </div>
+        <div class="bridge-meta">
+          <span id="captureSurface" class="bridge-pill">来源：—</span>
+          <span id="captureProgress" class="bridge-pill">进度：—</span>
+        </div>
+        <p id="captureDetail" class="note">采集任务会在托管标签页中滚动，不会打断你当前浏览。</p>
+      </section>
       <div id="emptyState" class="empty">还没有捕获到新推文，滚动时间线后会自动出现。</div>
       <div id="tweetList"></div>
       <section class="group stored-group">

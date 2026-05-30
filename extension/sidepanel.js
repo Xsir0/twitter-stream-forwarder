@@ -1,6 +1,4 @@
 (function () {
-  const REFRESH_INTERVAL = 4000;
-
   const summaryQueueEl = document.getElementById('summaryQueue');
   const summaryCapturedEl = document.getElementById('summaryCaptured');
   const summaryLastFlushEl = document.getElementById('summaryLastFlush');
@@ -13,23 +11,44 @@
   const openArchiveBtn = document.getElementById('openArchive');
   const searchInput = document.getElementById('tweetSearch');
   const themeToggleBtn = document.getElementById('toggleTheme');
+  const bridgeSummaryEl = document.getElementById('bridgeSummary');
+  const bridgeDefaultTargetEl = document.getElementById('bridgeDefaultTarget');
+  const bridgeManagedTabEl = document.getElementById('bridgeManagedTab');
+  const bridgeRelayStateEl = document.getElementById('bridgeRelayState');
+  const bridgeRelaySyncEl = document.getElementById('bridgeRelaySync');
+  const bridgeLastCommandEl = document.getElementById('bridgeLastCommand');
+  const bridgeRelayDetailEl = document.getElementById('bridgeRelayDetail');
+  const bridgeSmokeSummaryEl = document.getElementById('bridgeSmokeSummary');
+  const bridgeSmokeAdviceEl = document.getElementById('bridgeSmokeAdvice');
+  const bridgeHistoryListEl = document.getElementById('bridgeHistoryList');
+  const bridgeErrorEl = document.getElementById('bridgeError');
+  const bridgeRefreshBtn = document.getElementById('bridgeRefresh');
+  const bridgeFocusManagedBtn = document.getElementById('bridgeFocusManaged');
+  const bridgeClearHistoryBtn = document.getElementById('bridgeClearHistory');
+  const bridgeSmokeTestBtn = document.getElementById('bridgeSmokeTest');
+  const bridgeOpenXBtn = document.getElementById('bridgeOpenX');
+  const captureSummaryEl = document.getElementById('captureSummary');
+  const captureSurfaceEl = document.getElementById('captureSurface');
+  const captureProgressEl = document.getElementById('captureProgress');
+  const captureDetailEl = document.getElementById('captureDetail');
+  const captureMaxTweetsInput = document.getElementById('captureMaxTweets');
+  const captureMaxDurationInput = document.getElementById('captureMaxDurationSec');
+  const captureStartHomeBtn = document.getElementById('captureStartHome');
+  const captureStartBookmarksBtn = document.getElementById('captureStartBookmarks');
+  const capturePauseBtn = document.getElementById('capturePause');
+  const captureResumeBtn = document.getElementById('captureResume');
+  const captureStopBtn = document.getElementById('captureStop');
 
   const emptyStateDefaultText = emptyStateEl?.textContent ?? '';
   const emptyStateFilteredText = '未找到匹配的推文，请尝试其他关键词。';
 
   let allTweets = [];
   let searchKeyword = '';
+  let currentCaptureJob = null;
   const expandedTweetKeys = new Set();
   const translatingTweetKeys = new Set();
   const THEME_STORAGE_KEY = 'tsfTheme';
   let currentTheme = null;
-
-  let refreshTimer = null;
-
-  function scheduleRefresh() {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(loadTweets, REFRESH_INTERVAL);
-  }
 
   function applyTheme(theme) {
     const root = document.documentElement;
@@ -373,8 +392,40 @@
         const mediaList = document.createElement('div');
         mediaList.className = 'media-list';
         tweet.media.forEach((item, index) => {
-          const mediaItem = document.createElement('span');
-          mediaItem.textContent = `${index + 1}. ${item.type}${item.alt ? ` (${item.alt})` : ''}`;
+          const mediaItem = document.createElement('a');
+          mediaItem.href = resolveMediaLinkUrl(item, tweet.permalink);
+          mediaItem.target = '_blank';
+          mediaItem.rel = 'noreferrer noopener';
+          mediaItem.style.display = 'flex';
+          mediaItem.style.flexDirection = 'column';
+          mediaItem.style.gap = '6px';
+          mediaItem.style.textDecoration = 'none';
+
+          const previewUrl = resolveMediaPreviewUrl(item);
+          if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
+            const preview = document.createElement('img');
+            preview.src = previewUrl;
+            preview.alt = item.alt || `${item.type || 'media'} ${index + 1}`;
+            preview.loading = 'lazy';
+            preview.style.maxWidth = '100%';
+            preview.style.maxHeight = '160px';
+            preview.style.objectFit = 'cover';
+            preview.style.borderRadius = '10px';
+            mediaItem.appendChild(preview);
+          }
+
+          const label = document.createElement('span');
+          label.textContent = `${index + 1}. ${item.type}${item.alt ? ` (${item.alt})` : ''}`;
+          mediaItem.appendChild(label);
+
+          if (item.src) {
+            const source = document.createElement('span');
+            source.textContent = item.src;
+            source.style.fontSize = '12px';
+            source.style.wordBreak = 'break-all';
+            mediaItem.appendChild(source);
+          }
+
           mediaList.appendChild(mediaItem);
         });
         article.appendChild(mediaList);
@@ -418,6 +469,25 @@
         }
       });
     }
+  }
+
+  function isBlobMediaUrl(url) {
+    return typeof url === 'string' && url.startsWith('blob:');
+  }
+
+  function resolveMediaPreviewUrl(item) {
+    const previewUrl = item.type === 'video' && item.poster ? item.poster : item.src;
+    return previewUrl && !isBlobMediaUrl(previewUrl) ? previewUrl : null;
+  }
+
+  function resolveMediaLinkUrl(item, fallbackUrl) {
+    if (item?.src && !isBlobMediaUrl(item.src)) {
+      return item.src;
+    }
+    if (item?.poster && !isBlobMediaUrl(item.poster)) {
+      return item.poster;
+    }
+    return fallbackUrl || '#';
   }
 
   function toggleArticleExpansion(article, toggle) {
@@ -506,7 +576,9 @@
 
     if (lastFlush && summaryLastFlushValueEl) {
       const status = lastFlush.success ? '成功' : '失败';
-      const detail = `${status} (${lastFlush.count ?? 0}) · ${formatRelative(lastFlush.at)}`;
+      const retryDetail =
+        !lastFlush.success && lastFlush.nextRetryAt ? ` · 重试 ${formatRelative(lastFlush.nextRetryAt)}` : '';
+      const detail = `${status} (${lastFlush.count ?? 0}) · ${formatRelative(lastFlush.at)}${retryDetail}`;
       summaryLastFlushValueEl.textContent = detail;
       summaryLastFlushEl?.classList.toggle('error', !lastFlush.success);
     } else {
@@ -519,8 +591,365 @@
     }
   }
 
+  function formatBridgeTarget(mode) {
+    return mode === 'active' ? '当前活动标签页' : '扩展托管标签页';
+  }
+
+  function summarizeBridgeTab(tab, emptyText) {
+    if (!tab || typeof tab !== 'object') {
+      return emptyText;
+    }
+    const id = Number.isFinite(tab.id) ? `#${tab.id}` : '#?';
+    const url =
+      typeof tab.url === 'string' && tab.url.trim()
+        ? tab.url.replace(/^https?:\/\//i, '')
+        : 'about:blank';
+    return `${id} · ${url}`;
+  }
+
+  function summarizeRelayEndpoint(endpoint) {
+    if (typeof endpoint !== 'string' || !endpoint.trim()) {
+      return '未配置';
+    }
+    return endpoint.replace(/^https?:\/\//i, '');
+  }
+
+  function renderBridgeStatus(bridge) {
+    const relay = bridge?.relay;
+    const relaySyncError = relay?.lastSyncError || null;
+    const relayCommandError = relay?.lastCommandError || null;
+
+    if (bridgeSummaryEl) {
+      if (!bridge?.enabled) {
+        bridgeSummaryEl.textContent = '未启用。开启后可在真实 Chrome 标签页里执行调试命令。';
+      } else if (bridge.lastError) {
+        bridgeSummaryEl.textContent = '已启用，但最近一次执行失败。';
+      } else if (relay?.enabled && (relaySyncError || relayCommandError)) {
+        bridgeSummaryEl.textContent = '已启用，但 HTTP Relay 最近一次同步或命令执行失败。';
+      } else if (bridge.managedTab) {
+        bridgeSummaryEl.textContent = '已启用，托管标签页可直接复用。';
+      } else {
+        bridgeSummaryEl.textContent = '已启用，等待首次创建目标标签页。';
+      }
+    }
+
+    if (bridgeDefaultTargetEl) {
+      bridgeDefaultTargetEl.textContent = `默认目标：${formatBridgeTarget(bridge?.defaultTargetMode)}`;
+    }
+
+    if (bridgeManagedTabEl) {
+      bridgeManagedTabEl.textContent = `托管标签页：${summarizeBridgeTab(
+        bridge?.managedTab,
+        '未创建'
+      )}`;
+    }
+
+    if (bridgeRelayStateEl) {
+      if (!relay?.enabled) {
+        bridgeRelayStateEl.textContent = 'HTTP Relay：未启用';
+      } else if (relaySyncError || relayCommandError) {
+        bridgeRelayStateEl.textContent = 'HTTP Relay：异常';
+      } else if (relay?.lastSyncAt) {
+        bridgeRelayStateEl.textContent = 'HTTP Relay：已连接';
+      } else {
+        bridgeRelayStateEl.textContent = 'HTTP Relay：等待首次同步';
+      }
+    }
+
+    if (bridgeRelaySyncEl) {
+      bridgeRelaySyncEl.textContent = `最近同步：${
+        relay?.lastSyncAt ? formatRelative(relay.lastSyncAt) : '—'
+      }`;
+    }
+
+    if (bridgeLastCommandEl) {
+      const commandName = bridge?.lastCommandName || '—';
+      const commandTime = bridge?.lastCommandAt ? formatRelative(bridge.lastCommandAt) : '—';
+      bridgeLastCommandEl.textContent = `最近命令：${commandName} · ${commandTime}`;
+    }
+
+    if (bridgeRelayDetailEl) {
+      if (!relay?.enabled) {
+        bridgeRelayDetailEl.textContent = 'Relay 详情：未启用 HTTP relay；当前仍是纯扩展本地模式。';
+      } else {
+        const pieces = [
+          `endpoint ${summarizeRelayEndpoint(relay.endpoint)}`
+        ];
+        if (relay.lastPollAt) {
+          pieces.push(`最近轮询 ${formatRelative(relay.lastPollAt)}`);
+        }
+        if (relay.lastCommandType) {
+          pieces.push(`最近外部命令 ${relay.lastCommandType}`);
+        }
+        if (relay.lastCommandResultAt) {
+          pieces.push(`命令结果 ${formatRelative(relay.lastCommandResultAt)}`);
+        }
+        if (relaySyncError) {
+          pieces.push(`同步错误 ${relaySyncError}`);
+        }
+        if (relayCommandError) {
+          pieces.push(`命令错误 ${relayCommandError}`);
+        }
+        bridgeRelayDetailEl.textContent = `Relay 详情：${pieces.join(' · ')}`;
+      }
+    }
+
+    if (bridgeSmokeSummaryEl) {
+      const smoke = bridge?.lastSmokeTest;
+      if (!smoke) {
+        bridgeSmokeSummaryEl.textContent = '最近自检：尚未运行。';
+      } else {
+        const outcomeLabels = {
+          success: '成功',
+          login_required: '需要登录',
+          page_ready_no_capture: '页面可达但未捕获',
+          load_timeout: '加载超时',
+          partial: '部分通过'
+        };
+        const outcomeText = outcomeLabels[smoke.outcome] || smoke.outcome || '未知';
+        bridgeSmokeSummaryEl.textContent = `最近自检：${outcomeText} · ${formatRelative(
+          smoke.finishedAt || smoke.startedAt
+        )} · 捕获增量 ${smoke.capturedDelta ?? 0}`;
+      }
+    }
+
+    if (bridgeSmokeAdviceEl) {
+      const smoke = bridge?.lastSmokeTest;
+      if (!smoke?.advice) {
+        bridgeSmokeAdviceEl.textContent = '自检建议：运行后会显示下一步动作。';
+      } else {
+        const headline = smoke.advice.headline || '请查看最近错误。';
+        const detail = smoke.advice.detail ? ` ${smoke.advice.detail}` : '';
+        bridgeSmokeAdviceEl.textContent = `自检建议：${headline}${detail}`;
+      }
+    }
+
+    if (bridgeHistoryListEl) {
+      bridgeHistoryListEl.innerHTML = '';
+      const history = Array.isArray(bridge?.history) ? bridge.history.slice(0, 3) : [];
+      if (!history.length) {
+        const empty = document.createElement('div');
+        empty.className = 'bridge-history-item';
+        empty.textContent = '暂无最近历史。';
+        bridgeHistoryListEl.appendChild(empty);
+      } else {
+        history.forEach((item) => {
+          const row = document.createElement('div');
+          row.className = 'bridge-history-item';
+          const target = item?.targetMode === 'active' ? '当前标签页' : '托管标签页';
+          row.textContent = `${item?.command || 'unknown'} · ${item?.success ? '成功' : '失败'} · ${target} · ${
+            item?.summary || item?.error || '执行完成'
+          }`;
+          bridgeHistoryListEl.appendChild(row);
+        });
+      }
+    }
+
+    if (bridgeErrorEl) {
+      const errors = [];
+      if (bridge?.lastError) {
+        errors.push(`Bridge：${bridge.lastError}`);
+      }
+      if (relaySyncError) {
+        errors.push(`Relay 同步：${relaySyncError}`);
+      }
+      if (relayCommandError) {
+        errors.push(`Relay 命令：${relayCommandError}`);
+      }
+      if (errors.length) {
+        bridgeErrorEl.hidden = false;
+        bridgeErrorEl.textContent = `最近错误：${errors.join(' | ')}`;
+      } else {
+        bridgeErrorEl.hidden = true;
+        bridgeErrorEl.textContent = '';
+      }
+    }
+  }
+
+  function formatCaptureJobStatus(status) {
+    const labels = {
+      idle: '空闲',
+      starting: '启动中',
+      running: '运行中',
+      paused: '已暂停',
+      stopping: '停止中',
+      completed: '已完成',
+      stopped: '已停止',
+      error: '错误',
+      interrupted: '已中断'
+    };
+    return labels[status] || status || '未知';
+  }
+
+  function renderCaptureJob(job) {
+    currentCaptureJob = job || null;
+    const status = job?.status || 'idle';
+    const canStart = ['idle', 'completed', 'stopped', 'error', 'interrupted'].includes(status);
+    const canPause = status === 'running';
+    const canResume = status === 'paused';
+    const canStop = ['starting', 'running', 'paused', 'stopping'].includes(status);
+
+    if (captureSummaryEl) {
+      if (!job?.jobId) {
+        captureSummaryEl.textContent = '尚未启动自动采集任务。';
+      } else {
+        captureSummaryEl.textContent = `${formatCaptureJobStatus(status)} · 已抓取 ${
+          job.capturedCount ?? 0
+        } 条`;
+      }
+    }
+
+    if (captureSurfaceEl) {
+      captureSurfaceEl.textContent = `来源：${
+        job?.surface === 'bookmarks' ? 'Bookmarks' : job?.surface === 'home' ? 'Home' : '—'
+      }`;
+    }
+
+    if (captureProgressEl) {
+      captureProgressEl.textContent = `进度：滚动 ${job?.scrollCount ?? 0} 次 · 空转 ${
+        job?.idleStreak ?? 0
+      } 次`;
+    }
+
+    if (captureDetailEl) {
+      if (!job?.jobId) {
+        captureDetailEl.textContent = '采集任务会在托管标签页中滚动，不会打断你当前浏览。';
+      } else {
+        const pieces = [];
+        if (job.pageUrl) {
+          pieces.push(`页面 ${job.pageUrl}`);
+        }
+        if (job.completionReason) {
+          pieces.push(`结束原因 ${job.completionReason}`);
+        }
+        if (job.lastError) {
+          pieces.push(`错误 ${job.lastError}`);
+        }
+        captureDetailEl.textContent = pieces.length
+          ? pieces.join(' · ')
+          : '采集任务正在运行。';
+      }
+    }
+
+    if (captureStartHomeBtn) {
+      captureStartHomeBtn.disabled = !canStart;
+    }
+    if (captureStartBookmarksBtn) {
+      captureStartBookmarksBtn.disabled = !canStart;
+    }
+    if (capturePauseBtn) {
+      capturePauseBtn.disabled = !canPause;
+    }
+    if (captureResumeBtn) {
+      captureResumeBtn.disabled = !canResume;
+    }
+    if (captureStopBtn) {
+      captureStopBtn.disabled = !canStop;
+    }
+  }
+
+  async function loadCaptureJobStatus() {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'captureJobGetStatus' });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      renderCaptureJob(response.job);
+      return response.job;
+    } catch (error) {
+      console.error('sidepanel: failed to load capture job status', error);
+      renderCaptureJob(null);
+      return null;
+    }
+  }
+
+  async function sendCaptureJobAction(message, button) {
+    if (button) {
+      button.disabled = true;
+    }
+    try {
+      const response = await chrome.runtime.sendMessage(message);
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      renderCaptureJob(response.job);
+      await loadBridgeStatus();
+      return response.job;
+    } catch (error) {
+      console.error('sidepanel: capture job action failed', error);
+      alert(`自动采集操作失败：${error instanceof Error ? error.message : String(error)}`);
+      await loadCaptureJobStatus();
+      return null;
+    } finally {
+      if (button) {
+        button.disabled = false;
+      }
+    }
+  }
+
+  async function loadBridgeStatus() {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'bridgeGetStatus' });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      renderBridgeStatus(response.bridge);
+      return response.bridge;
+    } catch (error) {
+      console.error('sidepanel: failed to load bridge status', error);
+      if (bridgeSummaryEl) {
+        bridgeSummaryEl.textContent = 'Browser Bridge 状态读取失败。';
+      }
+      if (bridgeErrorEl) {
+        bridgeErrorEl.hidden = false;
+        bridgeErrorEl.textContent = `最近错误：${error instanceof Error ? error.message : String(error)}`;
+      }
+      return null;
+    }
+  }
+
+  async function touchRelay() {
+    try {
+      await chrome.runtime.sendMessage({ type: 'relaySyncNow' });
+    } catch (error) {
+      console.debug('sidepanel: relay sync skipped', error);
+    }
+
+    try {
+      await chrome.runtime.sendMessage({ type: 'relayPollNow' });
+    } catch (error) {
+      console.debug('sidepanel: relay poll skipped', error);
+    }
+  }
+
+  async function executeBridgeCommand(command, params = {}, button) {
+    if (button) {
+      button.disabled = true;
+    }
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'bridgeExecute',
+        command,
+        params
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      await loadBridgeStatus();
+      return response.result;
+    } catch (error) {
+      console.error(`sidepanel: bridge ${command} failed`, error);
+      await loadBridgeStatus();
+      alert(`Bridge 执行失败：${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    } finally {
+      if (button) {
+        button.disabled = false;
+      }
+    }
+  }
+
   async function loadTweets() {
-    clearTimeout(refreshTimer);
     try {
       const response = await chrome.runtime.sendMessage({ type: 'getCapturedTweets' });
       const tweets = Array.isArray(response?.tweets) ? response.tweets : [];
@@ -536,10 +965,24 @@
       console.error('sidepanel: failed to load tweets', error);
       summaryLastFlushEl.textContent = '无法获取后台状态，请稍后重试。';
       summaryLastFlushEl.classList.add('error');
-    } finally {
-      scheduleRefresh();
     }
   }
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (!message || typeof message !== 'object') {
+      return;
+    }
+    if (message.type === 'capturedTweetsUpdated') {
+      loadTweets();
+      if (message.reason === 'configUpdated' || message.reason === 'tweetsCaptured') {
+        loadBridgeStatus();
+      }
+    }
+    if (message.type === 'captureJobUpdated') {
+      renderCaptureJob(message.job);
+      loadBridgeStatus();
+    }
+  });
 
   flushBtn.addEventListener('click', async () => {
     flushBtn.disabled = true;
@@ -585,6 +1028,117 @@
     await chrome.tabs.create({ url });
   });
 
+  bridgeRefreshBtn?.addEventListener('click', async () => {
+    bridgeRefreshBtn.disabled = true;
+    try {
+      await touchRelay();
+      await loadBridgeStatus();
+      await loadCaptureJobStatus();
+    } finally {
+      bridgeRefreshBtn.disabled = false;
+    }
+  });
+
+  bridgeClearHistoryBtn?.addEventListener('click', async () => {
+    bridgeClearHistoryBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'bridgeClearHistory' });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      renderBridgeStatus(response.bridge);
+    } catch (error) {
+      console.error('sidepanel: clear bridge history failed', error);
+      alert(`清理 Bridge 历史失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      bridgeClearHistoryBtn.disabled = false;
+    }
+  });
+
+  bridgeFocusManagedBtn?.addEventListener('click', async () => {
+    bridgeFocusManagedBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'bridgeFocusManagedTab' });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      await loadBridgeStatus();
+    } catch (error) {
+      console.error('sidepanel: focus managed tab failed', error);
+      alert(`查看托管标签页失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      bridgeFocusManagedBtn.disabled = false;
+    }
+  });
+
+  bridgeOpenXBtn?.addEventListener('click', async () => {
+    await executeBridgeCommand(
+      'navigate',
+      {
+        url: 'https://x.com/home'
+      },
+      bridgeOpenXBtn
+    );
+  });
+
+  bridgeSmokeTestBtn?.addEventListener('click', async () => {
+    bridgeSmokeTestBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'bridgeRunSmokeTest',
+        params: {
+          url: 'https://x.com/home'
+        }
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      await loadBridgeStatus();
+    } catch (error) {
+      console.error('sidepanel: bridge smoke test failed', error);
+      await loadBridgeStatus();
+      alert(`Bridge 自检失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      bridgeSmokeTestBtn.disabled = false;
+    }
+  });
+
+  captureStartHomeBtn?.addEventListener('click', async () => {
+    await sendCaptureJobAction(
+      {
+        type: 'captureJobStart',
+        surface: 'home',
+        maxTweets: Number.parseInt(captureMaxTweetsInput?.value, 10),
+        maxDurationSec: Number.parseInt(captureMaxDurationInput?.value, 10)
+      },
+      captureStartHomeBtn
+    );
+  });
+
+  captureStartBookmarksBtn?.addEventListener('click', async () => {
+    await sendCaptureJobAction(
+      {
+        type: 'captureJobStart',
+        surface: 'bookmarks',
+        maxTweets: Number.parseInt(captureMaxTweetsInput?.value, 10),
+        maxDurationSec: Number.parseInt(captureMaxDurationInput?.value, 10)
+      },
+      captureStartBookmarksBtn
+    );
+  });
+
+  capturePauseBtn?.addEventListener('click', async () => {
+    await sendCaptureJobAction({ type: 'captureJobPause' }, capturePauseBtn);
+  });
+
+  captureResumeBtn?.addEventListener('click', async () => {
+    await sendCaptureJobAction({ type: 'captureJobResume' }, captureResumeBtn);
+  });
+
+  captureStopBtn?.addEventListener('click', async () => {
+    await sendCaptureJobAction({ type: 'captureJobStop', reason: 'manual_stop' }, captureStopBtn);
+  });
+
   if (themeToggleBtn) {
     const initialTheme = resolveInitialTheme();
     applyTheme(initialTheme);
@@ -599,4 +1153,6 @@
   });
 
   loadTweets();
+  loadBridgeStatus();
+  loadCaptureJobStatus();
 })();

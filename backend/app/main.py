@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import datetime, timezone, timedelta
 from typing import Any
@@ -7,7 +9,7 @@ from typing import Any
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, inspect, text
+from sqlalchemy import and_, func, inspect, or_, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
@@ -129,6 +131,195 @@ def _serialize_optional_json(raw: str | None) -> Any:
         return json.loads(raw)
     except json.JSONDecodeError:
         return None
+
+
+def _normalize_optional_string(value: str | None) -> str | None:
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _normalize_page_filter(value: str | None) -> str | None:
+    normalized = _normalize_optional_string(value)
+    if normalized in {"home", "bookmarks"}:
+        return normalized
+    return None
+
+
+def _build_tweet_filter_conditions(
+    *,
+    username: str | None = None,
+    text: str | None = None,
+    tweet_id: str | None = None,
+    language: str | None = None,
+    page: str | None = None,
+    has_translation: bool | None = None,
+    has_media: bool | None = None,
+    captured_after: datetime | None = None,
+    captured_before: datetime | None = None,
+) -> list[Any]:
+    filters: list[Any] = []
+
+    normalized_username = _normalize_optional_string(username)
+    if normalized_username:
+        filters.append(models.Tweet.author_username.ilike(f"%{normalized_username}%"))
+
+    normalized_text = _normalize_optional_string(text)
+    if normalized_text:
+        filters.append(models.Tweet.content_text.ilike(f"%{normalized_text}%"))
+
+    normalized_tweet_id = _normalize_optional_string(tweet_id)
+    if normalized_tweet_id:
+        filters.append(models.Tweet.tweet_id == normalized_tweet_id)
+
+    normalized_language = _normalize_optional_string(language)
+    if normalized_language:
+        filters.append(models.Tweet.language == normalized_language)
+
+    normalized_page = _normalize_page_filter(page)
+    if normalized_page == "home":
+        filters.append(models.Tweet.page_url.ilike("%/home%"))
+    elif normalized_page == "bookmarks":
+        filters.append(models.Tweet.page_url.ilike("%/i/bookmarks%"))
+
+    if has_translation is True:
+        filters.append(
+            and_(
+                models.Tweet.translated_text.is_not(None),
+                models.Tweet.translated_text != "",
+            )
+        )
+    elif has_translation is False:
+        filters.append(
+            or_(
+                models.Tweet.translated_text.is_(None),
+                models.Tweet.translated_text == "",
+            )
+        )
+
+    if has_media is True:
+        filters.append(and_(models.Tweet.media.is_not(None), models.Tweet.media != ""))
+    elif has_media is False:
+        filters.append(or_(models.Tweet.media.is_(None), models.Tweet.media == ""))
+
+    if captured_after is not None:
+        filters.append(models.Tweet.captured_at >= captured_after)
+
+    if captured_before is not None:
+        filters.append(models.Tweet.captured_at <= captured_before)
+
+    return filters
+
+
+def _build_tweet_row_query(
+    db: Session,
+    *,
+    username: str | None = None,
+    text: str | None = None,
+    tweet_id: str | None = None,
+    language: str | None = None,
+    page: str | None = None,
+    has_translation: bool | None = None,
+    has_media: bool | None = None,
+    captured_after: datetime | None = None,
+    captured_before: datetime | None = None,
+):
+    filters = _build_tweet_filter_conditions(
+        username=username,
+        text=text,
+        tweet_id=tweet_id,
+        language=language,
+        page=page,
+        has_translation=has_translation,
+        has_media=has_media,
+        captured_after=captured_after,
+        captured_before=captured_before,
+    )
+
+    rows_query = db.query(models.Tweet, models.Batch).join(models.Batch, models.Tweet.batch)
+    count_query = db.query(func.count(models.Tweet.id)).select_from(models.Tweet)
+
+    if filters:
+        rows_query = rows_query.filter(*filters)
+        count_query = count_query.filter(*filters)
+
+    return rows_query, count_query
+
+
+def _serialize_tweet(tweet: models.Tweet, batch: models.Batch) -> dict[str, Any]:
+    return {
+        "id": tweet.id,
+        "tweetId": tweet.tweet_id,
+        "batchId": batch.id,
+        "batchReason": batch.reason,
+        "batchCapturedAt": serialize_east8_iso(batch.captured_at),
+        "batchReceivedAt": serialize_east8_iso(batch.received_at),
+        "permalink": tweet.permalink,
+        "capturedAt": serialize_east8_iso(tweet.captured_at),
+        "author": {
+            "displayName": tweet.author_display_name,
+            "username": tweet.author_username,
+            "profileUrl": tweet.author_profile_url,
+            "avatarUrl": tweet.author_avatar_url,
+        },
+        "content": {
+            "text": tweet.content_text,
+            "html": tweet.content_html,
+        },
+        "createdAt": serialize_east8_iso(tweet.created_at),
+        "language": tweet.language,
+        "metrics": {
+            "replies": tweet.replies,
+            "retweets": tweet.retweets,
+            "quotes": tweet.quotes,
+            "likes": tweet.likes,
+            "views": tweet.views,
+        },
+        "media": _serialize_media(tweet.media),
+        "quotedTweet": _serialize_optional_json(tweet.quoted_tweet),
+        "context": {
+            "tabId": tweet.tab_id,
+            "pageUrl": tweet.page_url,
+        },
+        "translatedText": tweet.translated_text,
+    }
+
+
+def _serialize_tweet_csv_row(tweet: models.Tweet, batch: models.Batch) -> dict[str, Any]:
+    media = _serialize_media(tweet.media) or []
+    quoted_tweet = _serialize_optional_json(tweet.quoted_tweet)
+    return {
+        "id": tweet.id,
+        "tweetId": tweet.tweet_id,
+        "batchId": batch.id,
+        "batchReason": batch.reason,
+        "batchCapturedAt": serialize_east8_iso(batch.captured_at),
+        "batchReceivedAt": serialize_east8_iso(batch.received_at),
+        "permalink": tweet.permalink,
+        "capturedAt": serialize_east8_iso(tweet.captured_at),
+        "createdAt": serialize_east8_iso(tweet.created_at),
+        "language": tweet.language,
+        "authorDisplayName": tweet.author_display_name,
+        "authorUsername": tweet.author_username,
+        "authorProfileUrl": tweet.author_profile_url,
+        "authorAvatarUrl": tweet.author_avatar_url,
+        "pageUrl": tweet.page_url,
+        "replies": tweet.replies,
+        "retweets": tweet.retweets,
+        "quotes": tweet.quotes,
+        "likes": tweet.likes,
+        "views": tweet.views,
+        "translatedText": tweet.translated_text,
+        "hasMedia": "yes" if media else "no",
+        "mediaCount": len(media),
+        "mediaJson": json.dumps(media, ensure_ascii=False) if media else "",
+        "quotedTweetJson": json.dumps(quoted_tweet, ensure_ascii=False)
+        if quoted_tweet is not None
+        else "",
+        "text": tweet.content_text,
+        "html": tweet.content_html,
+    }
 
 
 @app.post("/ingest", status_code=201)
@@ -333,84 +524,161 @@ def list_tweets(
     username: str | None = Query(default=None, max_length=100),
     text: str | None = Query(default=None, max_length=500),
     tweet_id: str | None = Query(default=None, alias="tweetId", max_length=64),
+    language: str | None = Query(default=None, max_length=12),
+    page: str | None = Query(default=None, max_length=20),
+    has_translation: bool | None = Query(default=None, alias="hasTranslation"),
+    has_media: bool | None = Query(default=None, alias="hasMedia"),
+    captured_after: datetime | None = Query(default=None, alias="capturedAfter"),
+    captured_before: datetime | None = Query(default=None, alias="capturedBefore"),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    filters = []
-    if username:
-        pattern = f"%{username.strip()}%"
-        filters.append(models.Tweet.author_username.ilike(pattern))
-    if text:
-        pattern = f"%{text.strip()}%"
-        filters.append(models.Tweet.content_text.ilike(pattern))
-    if tweet_id:
-        value = tweet_id.strip()
-        if value:
-            filters.append(models.Tweet.tweet_id == value)
-
-    base_query = db.query(models.Tweet, models.Batch).join(
-        models.Batch, models.Tweet.batch
+    base_query, count_query = _build_tweet_row_query(
+        db,
+        username=username,
+        text=text,
+        tweet_id=tweet_id,
+        language=language,
+        page=page,
+        has_translation=has_translation,
+        has_media=has_media,
+        captured_after=captured_after,
+        captured_before=captured_before,
     )
-    if filters:
-        for condition in filters:
-            base_query = base_query.filter(condition)
-
-    count_query = db.query(func.count(models.Tweet.id))
-    if filters:
-        for condition in filters:
-            count_query = count_query.filter(condition)
 
     total = count_query.scalar() or 0
     rows = (
-        base_query.order_by(models.Tweet.captured_at.desc())
+        base_query.order_by(models.Tweet.captured_at.desc(), models.Tweet.id.desc())
         .offset(offset)
         .limit(limit)
         .all()
     )
 
-    def serialize_tweet(tweet: models.Tweet, batch: models.Batch) -> dict[str, Any]:
-        return {
-            "id": tweet.id,
-            "tweetId": tweet.tweet_id,
-            "batchId": batch.id,
-            "batchReason": batch.reason,
-            "batchCapturedAt": serialize_east8_iso(batch.captured_at),
-            "batchReceivedAt": serialize_east8_iso(batch.received_at),
-            "permalink": tweet.permalink,
-            "capturedAt": serialize_east8_iso(tweet.captured_at),
-            "author": {
-                "displayName": tweet.author_display_name,
-                "username": tweet.author_username,
-                "profileUrl": tweet.author_profile_url,
-                "avatarUrl": tweet.author_avatar_url,
-            },
-            "content": {
-                "text": tweet.content_text,
-                "html": tweet.content_html,
-            },
-            "createdAt": serialize_east8_iso(tweet.created_at),
-            "language": tweet.language,
-            "metrics": {
-                "replies": tweet.replies,
-                "retweets": tweet.retweets,
-                "quotes": tweet.quotes,
-                "likes": tweet.likes,
-                "views": tweet.views,
-            },
-            "media": _serialize_media(tweet.media),
-            "quotedTweet": _serialize_optional_json(tweet.quoted_tweet),
-            "context": {
-                "tabId": tweet.tab_id,
-                "pageUrl": tweet.page_url,
-            },
-            "translatedText": tweet.translated_text,
-        }
-
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "items": [serialize_tweet(tweet, batch) for tweet, batch in rows],
+        "items": [_serialize_tweet(tweet, batch) for tweet, batch in rows],
     }
+
+
+@app.get("/tweets.ndjson")
+def export_tweets_ndjson(
+    limit: int = Query(5000, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    username: str | None = Query(default=None, max_length=100),
+    text: str | None = Query(default=None, max_length=500),
+    tweet_id: str | None = Query(default=None, alias="tweetId", max_length=64),
+    language: str | None = Query(default=None, max_length=12),
+    page: str | None = Query(default=None, max_length=20),
+    has_translation: bool | None = Query(default=None, alias="hasTranslation"),
+    has_media: bool | None = Query(default=None, alias="hasMedia"),
+    captured_after: datetime | None = Query(default=None, alias="capturedAfter"),
+    captured_before: datetime | None = Query(default=None, alias="capturedBefore"),
+    db: Session = Depends(get_db),
+) -> Response:
+    rows_query, _ = _build_tweet_row_query(
+        db,
+        username=username,
+        text=text,
+        tweet_id=tweet_id,
+        language=language,
+        page=page,
+        has_translation=has_translation,
+        has_media=has_media,
+        captured_after=captured_after,
+        captured_before=captured_before,
+    )
+    rows = (
+        rows_query.order_by(models.Tweet.captured_at.desc(), models.Tweet.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    content = "".join(
+        f"{json.dumps(_serialize_tweet(tweet, batch), ensure_ascii=False)}\n"
+        for tweet, batch in rows
+    )
+    return Response(
+        content=content,
+        media_type="application/x-ndjson; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="tweets.ndjson"'},
+    )
+
+
+@app.get("/tweets.csv")
+def export_tweets_csv(
+    limit: int = Query(5000, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    username: str | None = Query(default=None, max_length=100),
+    text: str | None = Query(default=None, max_length=500),
+    tweet_id: str | None = Query(default=None, alias="tweetId", max_length=64),
+    language: str | None = Query(default=None, max_length=12),
+    page: str | None = Query(default=None, max_length=20),
+    has_translation: bool | None = Query(default=None, alias="hasTranslation"),
+    has_media: bool | None = Query(default=None, alias="hasMedia"),
+    captured_after: datetime | None = Query(default=None, alias="capturedAfter"),
+    captured_before: datetime | None = Query(default=None, alias="capturedBefore"),
+    db: Session = Depends(get_db),
+) -> Response:
+    rows_query, _ = _build_tweet_row_query(
+        db,
+        username=username,
+        text=text,
+        tweet_id=tweet_id,
+        language=language,
+        page=page,
+        has_translation=has_translation,
+        has_media=has_media,
+        captured_after=captured_after,
+        captured_before=captured_before,
+    )
+    rows = (
+        rows_query.order_by(models.Tweet.captured_at.desc(), models.Tweet.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    fieldnames = [
+        "id",
+        "tweetId",
+        "batchId",
+        "batchReason",
+        "batchCapturedAt",
+        "batchReceivedAt",
+        "permalink",
+        "capturedAt",
+        "createdAt",
+        "language",
+        "authorDisplayName",
+        "authorUsername",
+        "authorProfileUrl",
+        "authorAvatarUrl",
+        "pageUrl",
+        "replies",
+        "retweets",
+        "quotes",
+        "likes",
+        "views",
+        "translatedText",
+        "hasMedia",
+        "mediaCount",
+        "mediaJson",
+        "quotedTweetJson",
+        "text",
+        "html",
+    ]
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+    writer.writeheader()
+    for tweet, batch in rows:
+        writer.writerow(_serialize_tweet_csv_row(tweet, batch))
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="tweets.csv"'},
+    )
 
 
 def _get_translation_provider(db: Session) -> models.TranslationProvider | None:

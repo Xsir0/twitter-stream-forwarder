@@ -88,6 +88,14 @@
         flex: 1;
         min-width: 140px;
       }
+      .search-bar select {
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        font-size: 0.85rem;
+        flex: 1;
+        min-width: 140px;
+      }
       .search-bar button {
         padding: 7px 14px;
         font-size: 0.85rem;
@@ -344,6 +352,11 @@
           border-color: #38444d;
           color: #e7e9ea;
         }
+        .search-bar select {
+          background: #1c2732;
+          border-color: #38444d;
+          color: #e7e9ea;
+        }
         .search-bar input::placeholder {
           color: #8899a6;
         }
@@ -361,12 +374,31 @@
         <h1>后端存档</h1>
         <div class="header-actions">
           <button id="refreshBtn">刷新</button>
+          <button id="exportNdjsonBtn" class="secondary">导出 NDJSON</button>
+          <button id="exportCsvBtn" class="secondary">导出 CSV</button>
           <button id="optionsBtn" class="secondary">打开设置</button>
         </div>
       </div>
       <div class="search-bar">
         <input id="usernameInput" type="text" placeholder="用户名（支持模糊匹配）" />
         <input id="textInput" type="text" placeholder="正文关键字（模糊搜索）" />
+        <input id="tweetIdInput" type="text" placeholder="Tweet ID（精确匹配）" />
+        <input id="languageInput" type="text" placeholder="语言代码，如 en / zh" />
+        <select id="pageInput">
+          <option value="">页面来源（全部）</option>
+          <option value="home">Home</option>
+          <option value="bookmarks">Bookmarks</option>
+        </select>
+        <select id="translationInput">
+          <option value="">翻译状态（全部）</option>
+          <option value="true">只看已翻译</option>
+          <option value="false">只看未翻译</option>
+        </select>
+        <select id="mediaInput">
+          <option value="">媒体状态（全部）</option>
+          <option value="true">只看带媒体</option>
+          <option value="false">只看纯文本</option>
+        </select>
         <button id="searchBtn" class="secondary">搜索</button>
         <button id="resetBtn" class="secondary">清除</button>
       </div>

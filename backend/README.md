@@ -50,8 +50,20 @@ uvicorn app.main:app --reload --port 8000
 
 - `GET /tweets?limit=20&offset=0`
   - 功能：分页返回已存储的推文列表，并包含所属批次信息。
-  - 查询参数：`limit`（1-200）、`offset`（>=0）。
+  - 查询参数：
+    - 分页：`limit`（1-200）、`offset`（>=0）
+    - 文本筛选：`username`、`text`、`tweetId`
+    - 属性筛选：`language`、`page`（`home` / `bookmarks`）、`hasTranslation`、`hasMedia`
+    - 时间筛选：`capturedAfter`、`capturedBefore`（ISO 8601）
   - 响应：`{"total": 250, "limit": 20, "offset": 0, "items": [...]}`。
+
+- `GET /tweets.ndjson`
+  - 功能：按当前筛选条件导出 NDJSON，适合脚本流式消费。
+  - 查询参数：与 `GET /tweets` 相同；额外支持 `limit`（默认 5000）和 `offset`。
+
+- `GET /tweets.csv`
+  - 功能：按当前筛选条件导出 CSV，适合表格/分析工具直接打开。
+  - 查询参数：与 `GET /tweets` 相同；额外支持 `limit`（默认 5000）和 `offset`。
 
 已默认开启跨域策略（`Allow-Origin: *`），便于浏览器扩展直接访问。生产环境请按需收紧配置。
 
@@ -60,3 +72,4 @@ uvicorn app.main:app --reload --port 8000
 - 如需重新建表，可删除 `backend/data/ingest.db` 后重新启动服务。
 - 插件推送中未映射到结构化字段的数据会以 JSON 字符串形式存储（如媒体列表、被引用推文）。
 - 推送日志会写入 `backend/logs/ingest.log`（容器内 `/app/logs/ingest.log`），用于记录成功的推送与删除操作。
+- 历史页现在可以直接组合筛选条件并导出 CSV / NDJSON，更适合做手工复核或脚本二次处理。

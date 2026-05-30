@@ -1,0 +1,17 @@
+# Local analysis workspaces
+dokobot-analysis/
+opencli/
+
+# Python cache / virtualenv
+__pycache__/
+*.py[cod]
+.venv/
+backend/.venv/
+
+# Runtime data
+backend/data/*.db
+backend/logs/*.log
+relay/data/*.json
+
+# OS/editor noise
+.DS_Store

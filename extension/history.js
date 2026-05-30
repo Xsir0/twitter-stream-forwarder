@@ -10,8 +10,15 @@
   const pagerSummaryEl = document.getElementById('pagerSummary');
   const usernameInput = document.getElementById('usernameInput');
   const textInput = document.getElementById('textInput');
+  const tweetIdInput = document.getElementById('tweetIdInput');
+  const languageInput = document.getElementById('languageInput');
+  const pageInput = document.getElementById('pageInput');
+  const translationInput = document.getElementById('translationInput');
+  const mediaInput = document.getElementById('mediaInput');
   const searchBtn = document.getElementById('searchBtn');
   const resetBtn = document.getElementById('resetBtn');
+  const exportNdjsonBtn = document.getElementById('exportNdjsonBtn');
+  const exportCsvBtn = document.getElementById('exportCsvBtn');
 
   let config = null;
   let limit = Number.parseInt(limitInput?.value, 10) || 20;
@@ -21,6 +28,11 @@
   let shouldScrollTop = false;
   let filterUsername = '';
   let filterText = '';
+  let filterTweetId = '';
+  let filterLanguage = '';
+  let filterPage = '';
+  let filterHasTranslation;
+  let filterHasMedia;
   const masonryGap = 12;
   const masonryMinWidth = 320;
   let masonryRafId = 0;
@@ -89,6 +101,16 @@
   function setStatus(message, isError = false) {
     statusEl.textContent = message;
     statusEl.classList.toggle('error', isError);
+  }
+
+  function normalizeBooleanFilter(value) {
+    if (value === 'true') {
+      return true;
+    }
+    if (value === 'false') {
+      return false;
+    }
+    return undefined;
   }
 
   const east8Formatter = new Intl.DateTimeFormat('zh-CN', {
@@ -210,19 +232,21 @@
       const htmlContent = record.content?.html || record.content_html;
       let htmlBlock = null;
       if (htmlContent) {
-        htmlBlock = document.createElement('div');
+        htmlBlock = document.createElement('pre');
         htmlBlock.className = 'record-body-html';
-        htmlBlock.innerHTML = htmlContent;
+        htmlBlock.textContent = htmlContent;
+        htmlBlock.style.whiteSpace = 'pre-wrap';
+        htmlBlock.style.wordBreak = 'break-word';
         const toggle = document.createElement('button');
         toggle.className = 'toggle-html';
-        toggle.textContent = '展开 HTML 内容';
+        toggle.textContent = '展开 HTML 原文';
 
         let expanded = false;
         toggle.addEventListener('click', () => {
           expanded = !expanded;
           htmlBlock.classList.toggle('expanded', expanded);
           htmlBlock.toggleAttribute('hidden', !expanded);
-          toggle.textContent = expanded ? '收起 HTML 内容' : '展开 HTML 内容';
+          toggle.textContent = expanded ? '收起 HTML 原文' : '展开 HTML 原文';
           scheduleLayout();
         });
 
@@ -259,6 +283,50 @@
         body.appendChild(translationBlock);
       }
 
+      if (Array.isArray(record.media) && record.media.length) {
+        const mediaBlock = document.createElement('div');
+        mediaBlock.className = 'record-media';
+        record.media.forEach((item, index) => {
+          const mediaLink = document.createElement('a');
+          mediaLink.href = resolveMediaLinkUrl(item, record.permalink);
+          mediaLink.target = '_blank';
+          mediaLink.rel = 'noreferrer noopener';
+          mediaLink.style.display = 'flex';
+          mediaLink.style.flexDirection = 'column';
+          mediaLink.style.gap = '6px';
+          mediaLink.style.marginTop = '10px';
+          mediaLink.style.textDecoration = 'none';
+
+          const previewUrl = resolveMediaPreviewUrl(item);
+          if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
+            const preview = document.createElement('img');
+            preview.src = previewUrl;
+            preview.alt = item.alt || `${item.type || 'media'} ${index + 1}`;
+            preview.loading = 'lazy';
+            preview.style.maxWidth = '100%';
+            preview.style.maxHeight = '220px';
+            preview.style.objectFit = 'cover';
+            preview.style.borderRadius = '10px';
+            mediaLink.appendChild(preview);
+          }
+
+          const label = document.createElement('span');
+          label.textContent = `${index + 1}. ${item.type}${item.alt ? ` (${item.alt})` : ''}`;
+          mediaLink.appendChild(label);
+
+          if (item.src) {
+            const source = document.createElement('span');
+            source.textContent = item.src;
+            source.style.fontSize = '12px';
+            source.style.wordBreak = 'break-all';
+            mediaLink.appendChild(source);
+          }
+
+          mediaBlock.appendChild(mediaLink);
+        });
+        body.appendChild(mediaBlock);
+      }
+
       wrapper.appendChild(meta);
       wrapper.appendChild(body);
 
@@ -273,6 +341,25 @@
     prevBtn.disabled = offset <= 0;
     const hasMore = total != null ? offset + limit < total : lastCount === limit;
     nextBtn.disabled = !hasMore;
+  }
+
+  function isBlobMediaUrl(url) {
+    return typeof url === 'string' && url.startsWith('blob:');
+  }
+
+  function resolveMediaPreviewUrl(item) {
+    const previewUrl = item.type === 'video' && item.poster ? item.poster : item.src;
+    return previewUrl && !isBlobMediaUrl(previewUrl) ? previewUrl : null;
+  }
+
+  function resolveMediaLinkUrl(item, fallbackUrl) {
+    if (item?.src && !isBlobMediaUrl(item.src)) {
+      return item.src;
+    }
+    if (item?.poster && !isBlobMediaUrl(item.poster)) {
+      return item.poster;
+    }
+    return fallbackUrl || '#';
   }
 
   async function fetchRecords(allowRetry = true) {
@@ -291,7 +378,12 @@
       limit,
       offset,
       username: filterUsername,
-      text: filterText
+      text: filterText,
+      tweetId: filterTweetId,
+      language: filterLanguage,
+      page: filterPage,
+      hasTranslation: filterHasTranslation,
+      hasMedia: filterHasMedia
     });
     refreshBtn.disabled = true;
     nextBtn.disabled = true;
@@ -302,7 +394,12 @@
         limit,
         offset,
         username: filterUsername || undefined,
-        text: filterText || undefined
+        text: filterText || undefined,
+        tweetId: filterTweetId || undefined,
+        language: filterLanguage || undefined,
+        page: filterPage || undefined,
+        hasTranslation: filterHasTranslation,
+        hasMedia: filterHasMedia
       });
       if (!response?.ok) {
         throw new Error(response?.error || '未知错误');
@@ -465,6 +562,11 @@
   function applyFilters() {
     filterUsername = usernameInput?.value.trim() ?? '';
     filterText = textInput?.value.trim() ?? '';
+    filterTweetId = tweetIdInput?.value.trim() ?? '';
+    filterLanguage = languageInput?.value.trim() ?? '';
+    filterPage = pageInput?.value ?? '';
+    filterHasTranslation = normalizeBooleanFilter(translationInput?.value ?? '');
+    filterHasMedia = normalizeBooleanFilter(mediaInput?.value ?? '');
     offset = 0;
     shouldScrollTop = true;
     fetchRecords();
@@ -477,8 +579,28 @@
     if (textInput) {
       textInput.value = '';
     }
+    if (tweetIdInput) {
+      tweetIdInput.value = '';
+    }
+    if (languageInput) {
+      languageInput.value = '';
+    }
+    if (pageInput) {
+      pageInput.value = '';
+    }
+    if (translationInput) {
+      translationInput.value = '';
+    }
+    if (mediaInput) {
+      mediaInput.value = '';
+    }
     filterUsername = '';
     filterText = '';
+    filterTweetId = '';
+    filterLanguage = '';
+    filterPage = '';
+    filterHasTranslation = undefined;
+    filterHasMedia = undefined;
     offset = 0;
     shouldScrollTop = true;
     fetchRecords();
@@ -495,6 +617,128 @@
   resetBtn?.addEventListener('click', clearFilters);
   usernameInput?.addEventListener('keydown', handleFilterKey);
   textInput?.addEventListener('keydown', handleFilterKey);
+  tweetIdInput?.addEventListener('keydown', handleFilterKey);
+  languageInput?.addEventListener('keydown', handleFilterKey);
+
+  function buildExportUrl(format) {
+    if (!config?.historyUrl) {
+      throw new Error('未配置查询接口，无法导出。');
+    }
+
+    const targetPath = format === 'csv' ? '/tweets.csv' : '/tweets.ndjson';
+
+    try {
+      const url = new URL(config.historyUrl);
+      const replacedPath = url.pathname.replace(/\/tweets(?:\.[a-z0-9]+)?$/i, targetPath);
+      url.pathname =
+        replacedPath === url.pathname
+          ? `${url.pathname.replace(/\/$/, '')}.${format === 'csv' ? 'csv' : 'ndjson'}`
+          : replacedPath;
+      url.search = '';
+      url.searchParams.set('limit', '5000');
+      if (filterUsername) {
+        url.searchParams.set('username', filterUsername);
+      }
+      if (filterText) {
+        url.searchParams.set('text', filterText);
+      }
+      if (filterTweetId) {
+        url.searchParams.set('tweetId', filterTweetId);
+      }
+      if (filterLanguage) {
+        url.searchParams.set('language', filterLanguage);
+      }
+      if (filterPage) {
+        url.searchParams.set('page', filterPage);
+      }
+      if (typeof filterHasTranslation === 'boolean') {
+        url.searchParams.set('hasTranslation', filterHasTranslation ? 'true' : 'false');
+      }
+      if (typeof filterHasMedia === 'boolean') {
+        url.searchParams.set('hasMedia', filterHasMedia ? 'true' : 'false');
+      }
+      return url.toString();
+    } catch (error) {
+      const replacedUrl = config.historyUrl.replace(
+        /\/tweets(?:\.[a-z0-9]+)?(?:\?.*)?$/i,
+        targetPath
+      );
+      const baseUrl =
+        replacedUrl === config.historyUrl
+          ? `${config.historyUrl.replace(/\?.*$/, '').replace(/\/$/, '')}.${format === 'csv' ? 'csv' : 'ndjson'}`
+          : replacedUrl;
+      const params = new URLSearchParams();
+      params.set('limit', '5000');
+      if (filterUsername) {
+        params.set('username', filterUsername);
+      }
+      if (filterText) {
+        params.set('text', filterText);
+      }
+      if (filterTweetId) {
+        params.set('tweetId', filterTweetId);
+      }
+      if (filterLanguage) {
+        params.set('language', filterLanguage);
+      }
+      if (filterPage) {
+        params.set('page', filterPage);
+      }
+      if (typeof filterHasTranslation === 'boolean') {
+        params.set('hasTranslation', filterHasTranslation ? 'true' : 'false');
+      }
+      if (typeof filterHasMedia === 'boolean') {
+        params.set('hasMedia', filterHasMedia ? 'true' : 'false');
+      }
+      return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${params.toString()}`;
+    }
+  }
+
+  async function handleExport(format) {
+    const button = format === 'csv' ? exportCsvBtn : exportNdjsonBtn;
+    const label = format === 'csv' ? 'CSV' : 'NDJSON';
+    const originalText = button?.textContent;
+
+    if (button) {
+      button.disabled = true;
+      button.textContent = '导出中…';
+    }
+
+    try {
+      const response = await fetch(buildExportUrl(format), {
+        headers: {
+          Accept: format === 'csv' ? 'text/csv' : 'application/x-ndjson'
+        }
+      });
+      if (!response.ok) {
+        throw new Error(`导出接口返回 ${response.status}`);
+      }
+
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const downloadLink = document.createElement('a');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      downloadLink.href = objectUrl;
+      downloadLink.download = `twitter-stream-forwarder-${stamp}.${format === 'csv' ? 'csv' : 'ndjson'}`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setStatus(`已导出当前筛选结果（${label}）。`);
+    } catch (error) {
+      console.error('history: failed to export records', error);
+      alert(`导出失败：${error instanceof Error ? error.message : String(error)}`);
+      setStatus(`导出失败：${error instanceof Error ? error.message : String(error)}`, true);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = originalText || `导出 ${label}`;
+      }
+    }
+  }
+
+  exportNdjsonBtn?.addEventListener('click', () => handleExport('ndjson'));
+  exportCsvBtn?.addEventListener('click', () => handleExport('csv'));
 
   try {
     const response = await chrome.runtime.sendMessage({ type: 'getConfig' });
@@ -510,7 +754,8 @@
 
   config = await chrome.storage.local.get({
     historyUrl: '',
-    deleteUrlTemplate: ''
+    deleteUrlTemplate: '',
+    backendUrl: ''
   });
   setStatus('已从存储加载配置。');
   fetchRecords();

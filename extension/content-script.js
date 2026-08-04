@@ -22,6 +22,7 @@
   const SYNC_CAPTURE_IDLE_ROUNDS = 4;
   const SYNC_CAPTURE_MAX_SCROLLS = 8;
   const SYNC_CAPTURE_EXPAND_BATCH_SIZE = 24;
+  const MAX_QUOTED_TWEET_DEPTH = 6;
   const autoCapture = {
     jobId: null,
     surface: null,
@@ -471,7 +472,7 @@
     }
   }
 
-  function extractTweetData(article) {
+  function extractTweetData(article, quotedDepth = 0) {
     const primaryScope = createPrimaryTweetScope(article);
     const permalinkAnchor = primaryScope.querySelector('a[href*="/status/"][role="link"]');
     if (!permalinkAnchor) {
@@ -512,7 +513,8 @@
     };
 
     const media = extractMedia(primaryScope) || extractMedia(article);
-    const quotedTweet = extractQuotedTweet(article);
+    const normalizedQuotedDepth = Number.isInteger(quotedDepth) && quotedDepth >= 0 ? quotedDepth : 0;
+    const quotedTweet = extractQuotedTweet(article, normalizedQuotedDepth + 1);
 
     return {
       tweetId,
@@ -1325,12 +1327,18 @@
     }
   }
 
-  function extractQuotedTweet(article) {
+  function extractQuotedTweet(article, quotedDepth = 0) {
+    if (!Number.isInteger(quotedDepth) || quotedDepth < 1) {
+      quotedDepth = 1;
+    }
+    if (quotedDepth > MAX_QUOTED_TWEET_DEPTH) {
+      return null;
+    }
     const quoted = article.querySelector('div[data-testid="quoted-tweet"] article[data-testid="tweet"]');
     if (!quoted) {
       return null;
     }
-    return extractTweetData(quoted);
+    return extractTweetData(quoted, quotedDepth);
   }
 
   async function handleSyncCapturePage(message) {

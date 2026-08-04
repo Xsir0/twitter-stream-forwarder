@@ -24,11 +24,14 @@
   ],
   "host_permissions": [
     "https://twitter.com/*",
-    "https://x.com/*",
-    "https://mobile.twitter.com/*",
     "https://*.twitter.com/*",
+    "https://x.com/*",
     "https://*.x.com/*",
-    "*://*/*"
+    "https://mobile.twitter.com/*",
+    "http://localhost/*",
+    "https://localhost/*",
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*"
   ],
   "content_scripts": [
     {

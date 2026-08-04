@@ -13,7 +13,7 @@ cd backend
 docker compose up --build -d
 ```
 
-- 服务默认监听 `http://localhost:8000`。
+- Docker 部署后默认在宿主机监听 `http://localhost:8002`（容器内部仍监听 `8000`）。
 - SQLite 数据保存在 `backend/data/`，已绑定到容器内 `/app/data`，容器重启不会丢失。
 - 更新代码后重新运行 `docker compose up --build -d` 使镜像生效。
 

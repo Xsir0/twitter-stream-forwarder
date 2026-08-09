@@ -4,11 +4,14 @@ import csv
 import io
 import json
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from typing import Any
 
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import and_, func, inspect, or_, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -33,6 +36,10 @@ def _ensure_translated_text_column() -> None:
 _ensure_translated_text_column()
 
 app = FastAPI(title="Twitter Batch Receiver", version="0.1.0")
+
+BACKEND_ROOT = Path(__file__).resolve().parent.parent
+STATIC_ROOT = BACKEND_ROOT / "static"
+app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
 
 logger = get_logger()
 
@@ -448,6 +455,11 @@ def delete_tweet(tweet_id: int, db: Session = Depends(get_db)) -> Response:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/history", include_in_schema=False)
+def history_page() -> FileResponse:
+    return FileResponse(STATIC_ROOT / "history.html", media_type="text/html")
 
 
 @app.get("/batches")

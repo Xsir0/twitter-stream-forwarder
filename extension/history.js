@@ -2,11 +2,10 @@
   const statusEl = document.getElementById('status');
   const listEl = document.getElementById('list');
   const emptyEl = document.getElementById('empty');
+  const loaderEl = document.getElementById('loader');
   const refreshBtn = document.getElementById('refreshBtn');
   const optionsBtn = document.getElementById('optionsBtn');
   const limitInput = document.getElementById('limitInput');
-  const prevBtn = document.getElementById('prevBtn');
-  const nextBtn = document.getElementById('nextBtn');
   const pagerSummaryEl = document.getElementById('pagerSummary');
   const usernameInput = document.getElementById('usernameInput');
   const textInput = document.getElementById('textInput');
@@ -15,16 +14,29 @@
   const pageInput = document.getElementById('pageInput');
   const translationInput = document.getElementById('translationInput');
   const mediaInput = document.getElementById('mediaInput');
-  const searchBtn = document.getElementById('searchBtn');
   const resetBtn = document.getElementById('resetBtn');
   const exportNdjsonBtn = document.getElementById('exportNdjsonBtn');
   const exportCsvBtn = document.getElementById('exportCsvBtn');
+  const recordModal = document.getElementById('recordModal');
+  const modalContent = document.getElementById('modalContent');
+  const searchForm = document.getElementById('searchForm');
+  const advancedFilters = document.getElementById('advancedFilters');
+  const activeFiltersEl = document.getElementById('activeFilters');
+  const filterCountEl = document.getElementById('filterCount');
+  const titleHintEl = document.getElementById('titleHint');
+  const emptyMessageEl = document.getElementById('emptyMessage');
+  const emptyActionBtn = document.getElementById('emptyActionBtn');
+  const endStateEl = document.getElementById('endState');
 
   let config = null;
   let limit = Number.parseInt(limitInput?.value, 10) || 20;
-  let offset = 0;
+  let records = [];
   let total = null;
   let lastCount = 0;
+  let hasMore = true;
+  let loading = false;
+  let loadFailed = false;
+  let pendingReset = false;
   let shouldScrollTop = false;
   let filterUsername = '';
   let filterText = '';
@@ -113,11 +125,99 @@
     return undefined;
   }
 
+  function getActiveFilters() {
+    return [
+      filterText ? { key: 'text', label: `正文：${filterText}` } : null,
+      filterUsername ? { key: 'username', label: `作者：@${filterUsername.replace(/^@/, '')}` } : null,
+      filterTweetId ? { key: 'tweetId', label: `ID：${filterTweetId}` } : null,
+      filterLanguage ? { key: 'language', label: `语言：${filterLanguage}` } : null,
+      filterPage ? { key: 'page', label: `来源：${filterPage === 'bookmarks' ? 'Bookmarks' : 'Home'}` } : null,
+      typeof filterHasTranslation === 'boolean'
+        ? { key: 'translation', label: filterHasTranslation ? '已翻译' : '未翻译' }
+        : null,
+      typeof filterHasMedia === 'boolean'
+        ? { key: 'media', label: filterHasMedia ? '带媒体' : '纯文本' }
+        : null
+    ].filter(Boolean);
+  }
+
+  function clearFilter(key) {
+    if (key === 'text') {
+      filterText = '';
+      textInput.value = '';
+    } else if (key === 'username') {
+      filterUsername = '';
+      usernameInput.value = '';
+    } else if (key === 'tweetId') {
+      filterTweetId = '';
+      tweetIdInput.value = '';
+    } else if (key === 'language') {
+      filterLanguage = '';
+      languageInput.value = '';
+    } else if (key === 'page') {
+      filterPage = '';
+      pageInput.value = '';
+    } else if (key === 'translation') {
+      filterHasTranslation = undefined;
+      translationInput.value = '';
+    } else if (key === 'media') {
+      filterHasMedia = undefined;
+      mediaInput.value = '';
+    }
+    shouldScrollTop = true;
+    renderActiveFilters();
+    loadRecords({ reset: true });
+  }
+
+  function renderActiveFilters() {
+    const filters = getActiveFilters();
+    const advancedFilterCount = filters.filter(
+      ({ key }) => !['text', 'username'].includes(key)
+    ).length;
+
+    if (filterCountEl) {
+      filterCountEl.textContent = advancedFilterCount ? String(advancedFilterCount) : '';
+    }
+    if (resetBtn) {
+      resetBtn.disabled = filters.length === 0;
+    }
+    if (!activeFiltersEl) {
+      return;
+    }
+
+    activeFiltersEl.innerHTML = '';
+    activeFiltersEl.hidden = filters.length === 0;
+    if (!filters.length) {
+      return;
+    }
+
+    const label = document.createElement('span');
+    label.className = 'active-filter-label';
+    label.textContent = '当前筛选';
+    activeFiltersEl.appendChild(label);
+
+    filters.forEach(({ key, label: filterLabel }) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'filter-chip';
+      chip.textContent = filterLabel;
+      chip.setAttribute('aria-label', `移除筛选：${filterLabel}`);
+      chip.addEventListener('click', () => clearFilter(key));
+      activeFiltersEl.appendChild(chip);
+    });
+  }
+
   const east8Formatter = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+  const updateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -152,195 +252,537 @@
     }
   }
 
-  function render(records) {
-    listEl.innerHTML = '';
-    if (!Array.isArray(records) || records.length === 0) {
-      emptyEl.hidden = false;
-      if (listEl) {
-        listEl.style.height = '';
+  function formatDateShort(iso) {
+    const full = formatDate(iso);
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(full)) {
+      return full.slice(5, 16);
+    }
+    return full;
+  }
+
+  function recordIdentifier(record) {
+    return String(record.id ?? record.tweetId ?? '');
+  }
+
+  function buildMeta(record) {
+    const meta = document.createElement('div');
+    meta.className = 'record-meta';
+    const authorDisplay = record.author?.displayName || record.author?.name;
+    const authorUser = record.author?.username || record.username;
+
+    const makeAvatarPlaceholder = () => {
+      const seed = authorUser || authorDisplay || 'tweet';
+      let hue = 0;
+      for (let i = 0; i < seed.length; i += 1) {
+        hue = (hue * 31 + seed.charCodeAt(i)) % 360;
       }
+      const placeholder = document.createElement('span');
+      placeholder.className = 'author-avatar';
+      placeholder.style.background = `oklch(0.6 0.11 ${hue})`;
+      placeholder.textContent = (authorDisplay || authorUser || '?').charAt(0).toUpperCase();
+      return placeholder;
+    };
+
+    const avatarUrl = record.author?.avatarUrl;
+    if (avatarUrl) {
+      const avatar = document.createElement('img');
+      avatar.className = 'author-avatar';
+      avatar.alt = '';
+      avatar.loading = 'lazy';
+      avatar.src = avatarUrl;
+      avatar.addEventListener('load', scheduleLayout);
+      avatar.addEventListener(
+        'error',
+        () => {
+          avatar.replaceWith(makeAvatarPlaceholder());
+          scheduleLayout();
+        },
+        { once: true }
+      );
+      meta.appendChild(avatar);
+    } else {
+      meta.appendChild(makeAvatarPlaceholder());
+    }
+
+    const identity = document.createElement('div');
+    identity.className = 'record-identity';
+    const nameLine = document.createElement('div');
+    nameLine.className = 'record-name-line';
+    if (authorDisplay) {
+      const displayTag = document.createElement('span');
+      displayTag.className = 'author-tag';
+      displayTag.textContent = authorDisplay;
+      nameLine.appendChild(displayTag);
+    }
+    if (authorUser) {
+      const handleTag = document.createElement('span');
+      handleTag.className = 'author-handle';
+      handleTag.textContent = `@${authorUser}`;
+      nameLine.appendChild(handleTag);
+    }
+    if (nameLine.childNodes.length) {
+      identity.appendChild(nameLine);
+    }
+    const timeLine = document.createElement('div');
+    timeLine.className = 'record-time';
+    if (record.capturedAt) {
+      timeLine.appendChild(document.createTextNode(`捕获 ${formatDateShort(record.capturedAt)}`));
+    }
+    if (record.createdAt) {
+      if (timeLine.childNodes.length) {
+        timeLine.appendChild(document.createTextNode(' · '));
+      }
+      timeLine.appendChild(document.createTextNode(`发布 ${formatDateShort(record.createdAt)}`));
+    }
+    if (timeLine.childNodes.length) {
+      timeLine.title = [
+        record.capturedAt ? `捕获时间: ${formatDate(record.capturedAt)}` : '',
+        record.createdAt ? `创建时间: ${formatDate(record.createdAt)}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n');
+      identity.appendChild(timeLine);
+    }
+    if (identity.childNodes.length) {
+      meta.appendChild(identity);
+    }
+    return meta;
+  }
+
+  function buildFacts(record) {
+    const facts = document.createElement('div');
+    facts.className = 'record-facts';
+    const pageUrl = record.context?.pageUrl || record.pageUrl || '';
+    const mediaCount = Array.isArray(record.media) ? record.media.length : 0;
+    const translatedText = record.translatedText || record.translated_text;
+    const entries = [];
+
+    if (/\/i\/bookmarks(?:\/|$|\?)/i.test(pageUrl)) {
+      entries.push({ label: 'BOOKMARKS' });
+    } else if (/\/home(?:\/|$|\?)/i.test(pageUrl)) {
+      entries.push({ label: 'HOME' });
+    }
+    if (record.language) {
+      entries.push({ label: String(record.language).toUpperCase() });
+    }
+    if (mediaCount) {
+      entries.push({ label: `${mediaCount} 个媒体` });
+    }
+    if (translatedText) {
+      entries.push({ label: '已翻译', className: 'translated' });
+    }
+
+    entries.forEach(({ label, className }) => {
+      const fact = document.createElement('span');
+      fact.className = `record-fact${className ? ` ${className}` : ''}`;
+      fact.textContent = label;
+      facts.appendChild(fact);
+    });
+    return facts;
+  }
+
+  function buildMedia(record, { detailed = false } = {}) {
+    if (!Array.isArray(record.media) || !record.media.length) {
+      return null;
+    }
+    const mediaBlock = document.createElement('div');
+    mediaBlock.className = 'record-media';
+    record.media.forEach((item, index) => {
+      const mediaLink = document.createElement('a');
+      mediaLink.href = resolveMediaLinkUrl(item, record.permalink);
+      mediaLink.target = '_blank';
+      mediaLink.rel = 'noreferrer noopener';
+      mediaLink.className = 'media-item';
+
+      const previewUrl = resolveMediaPreviewUrl(item);
+      if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
+        const preview = document.createElement('img');
+        preview.src = previewUrl;
+        preview.alt = item.alt || `${item.type || 'media'} ${index + 1}`;
+        preview.loading = 'lazy';
+        preview.addEventListener('load', scheduleLayout);
+        mediaLink.appendChild(preview);
+      }
+
+      const label = document.createElement('span');
+      label.className = 'media-label';
+      label.textContent = `${index + 1}/${record.media.length} · ${item.type || 'media'}${item.alt ? ` · ${item.alt}` : ''}`;
+      mediaLink.appendChild(label);
+
+      if (detailed && item.src) {
+        const source = document.createElement('span');
+        source.className = 'media-source';
+        source.textContent = item.src;
+        mediaLink.appendChild(source);
+      }
+
+      mediaBlock.appendChild(mediaLink);
+    });
+    return mediaBlock;
+  }
+
+  function buildBody(record, { detailed = false } = {}) {
+    const body = document.createElement('div');
+    body.className = 'record-body';
+
+    const htmlContent = record.content?.html || record.content_html;
+    if (htmlContent) {
+      const htmlBlock = document.createElement('pre');
+      htmlBlock.className = 'record-body-html';
+      htmlBlock.textContent = htmlContent;
+      htmlBlock.style.whiteSpace = 'pre-wrap';
+      htmlBlock.style.wordBreak = 'break-word';
+      body.appendChild(htmlBlock);
+    }
+
+    const text = record.content?.text || record.text || record.message;
+    if (typeof text === 'string' && text.trim()) {
+      const textBlock = document.createElement('div');
+      textBlock.className = 'record-body-text';
+      textBlock.textContent = text;
+      body.appendChild(textBlock);
+    } else if (!htmlContent) {
+      const rawBlock = document.createElement('pre');
+      rawBlock.className = 'record-body-text';
+      rawBlock.textContent = JSON.stringify(record, null, 2);
+      body.appendChild(rawBlock);
+    }
+
+    const translatedText = record.translatedText || record.translated_text;
+    if (translatedText) {
+      const translationBlock = document.createElement('div');
+      translationBlock.className = 'record-translation';
+      translationBlock.textContent = translatedText;
+      body.appendChild(translationBlock);
+    }
+
+    const mediaBlock = buildMedia(record, { detailed });
+    if (mediaBlock) {
+      body.appendChild(mediaBlock);
+    }
+    return body;
+  }
+
+  function buildActions(record, { onExpand } = {}) {
+    const actions = document.createElement('div');
+    actions.className = 'record-actions';
+    actions.dataset.role = 'record-actions';
+
+    const hasTextContent = Boolean(record.content?.text || record.text || record.message);
+    const translatedText = record.translatedText || record.translated_text;
+
+    if (onExpand) {
+      const expandBtn = document.createElement('button');
+      expandBtn.textContent = '详情';
+      expandBtn.className = 'toggle-expand';
+      expandBtn.addEventListener('click', onExpand);
+      actions.appendChild(expandBtn);
+    }
+
+    const htmlContent = record.content?.html || record.content_html;
+    if (htmlContent) {
+      const toggle = document.createElement('button');
+      toggle.className = 'toggle-html';
+      toggle.textContent = '展开 HTML 原文';
+      toggle.addEventListener('click', () => {
+        const htmlBlock = toggle.closest('.record, .modal-scroll')?.querySelector('.record-body-html');
+        if (!htmlBlock) {
+          return;
+        }
+        const expanded = !htmlBlock.classList.contains('expanded');
+        htmlBlock.classList.toggle('expanded', expanded);
+        htmlBlock.toggleAttribute('hidden', !expanded);
+        toggle.textContent = expanded ? '收起 HTML 原文' : '展开 HTML 原文';
+        scheduleLayout();
+      });
+      actions.appendChild(toggle);
+    }
+
+    const translateBtn = document.createElement('button');
+    translateBtn.textContent = translatedText ? '刷新翻译' : '翻译';
+    translateBtn.className = 'secondary';
+    translateBtn.addEventListener('click', () => handleTranslate(record, translateBtn));
+    translateBtn.disabled = !config?.backendUrl || !hasTextContent;
+    actions.appendChild(translateBtn);
+
+    if (record.permalink) {
+      const link = document.createElement('a');
+      link.href = record.permalink;
+      link.target = '_blank';
+      link.rel = 'noreferrer noopener';
+      link.textContent = '原文';
+      actions.appendChild(link);
+    }
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.textContent = '删除';
+    deleteBtn.className = 'danger';
+    deleteBtn.addEventListener('click', () => handleDelete(record));
+    actions.appendChild(deleteBtn);
+
+    return actions;
+  }
+
+  function buildCard(record) {
+    const wrapper = document.createElement('article');
+    wrapper.className = 'record';
+    const identifier = recordIdentifier(record);
+    if (identifier) {
+      wrapper.dataset.recordId = identifier;
+    }
+
+    const header = document.createElement('header');
+    const actions = buildActions(record, { onExpand: () => openRecordModal(record) });
+    header.appendChild(actions);
+    wrapper.appendChild(header);
+    wrapper.appendChild(buildMeta(record));
+    const facts = buildFacts(record);
+    if (facts.childNodes.length) {
+      wrapper.appendChild(facts);
+    }
+
+    const body = buildBody(record);
+    // 卡片里 HTML 原文默认折叠
+    const htmlBlock = body.querySelector('.record-body-html');
+    if (htmlBlock) {
+      htmlBlock.hidden = true;
+    }
+    wrapper.appendChild(body);
+    return wrapper;
+  }
+
+  // 长文截断：超过限高时保留 clamp 并显示「展开全文」，否则移除 clamp
+  function applyTextClamp(card) {
+    const textBlock = card.querySelector('div.record-body-text');
+    if (!textBlock) {
       return;
     }
-    emptyEl.hidden = true;
+    textBlock.classList.add('clamped');
+    if (textBlock.scrollHeight <= textBlock.clientHeight + 4) {
+      textBlock.classList.remove('clamped');
+      return;
+    }
+    const expandBtn = card.querySelector('.toggle-expand');
+    if (expandBtn) {
+      expandBtn.textContent = '展开全文';
+    }
+  }
 
+  function appendCards(items) {
     const fragment = document.createDocumentFragment();
-
-    records.forEach((record) => {
-      const wrapper = document.createElement('article');
-      wrapper.className = 'record';
-
-      const header = document.createElement('header');
-      const meta = document.createElement('div');
-      meta.className = 'record-meta';
-      const authorDisplay = record.author?.displayName || record.author?.name;
-      const authorUser = record.author?.username || record.username;
-      if (authorDisplay) {
-        const displayTag = document.createElement('span');
-        displayTag.className = 'author-tag';
-        displayTag.textContent = authorDisplay;
-        meta.appendChild(displayTag);
-      }
-      if (authorUser) {
-        const handleTag = document.createElement('span');
-        handleTag.className = 'author-handle';
-        handleTag.textContent = `@${authorUser}`;
-        meta.appendChild(handleTag);
-      }
-      if (record.capturedAt) {
-        meta.appendChild(
-          document.createTextNode(` 捕获时间: ${formatDate(record.capturedAt)}`)
-        );
-      }
-      if (record.createdAt) {
-        meta.appendChild(
-          document.createTextNode(` 创建时间: ${formatDate(record.createdAt)}`)
-        );
-      }
-
-      const body = document.createElement('div');
-      body.className = 'record-body';
-      const actions = document.createElement('div');
-      actions.className = 'record-actions';
-      actions.dataset.role = 'record-actions';
-
-      const hasTextContent = Boolean(record.content?.text || record.text || record.message);
-
-      const translatedText = record.translatedText || record.translated_text;
-
-      const translateBtn = document.createElement('button');
-      translateBtn.textContent = translatedText ? '刷新翻译' : '翻译';
-      translateBtn.className = 'secondary';
-      translateBtn.addEventListener('click', () => handleTranslate(record, translateBtn));
-      translateBtn.disabled = !config?.backendUrl || !hasTextContent;
-      actions.appendChild(translateBtn);
-
-      if (record.permalink) {
-        const link = document.createElement('a');
-        link.href = record.permalink;
-        link.target = '_blank';
-        link.rel = 'noreferrer noopener';
-        link.textContent = '原文';
-        actions.appendChild(link);
-      }
-
-      const deleteBtn = document.createElement('button');
-      deleteBtn.textContent = '删除';
-      deleteBtn.className = 'danger';
-      deleteBtn.addEventListener('click', () => handleDelete(record));
-      actions.appendChild(deleteBtn);
-
-      const htmlContent = record.content?.html || record.content_html;
-      let htmlBlock = null;
-      if (htmlContent) {
-        htmlBlock = document.createElement('pre');
-        htmlBlock.className = 'record-body-html';
-        htmlBlock.textContent = htmlContent;
-        htmlBlock.style.whiteSpace = 'pre-wrap';
-        htmlBlock.style.wordBreak = 'break-word';
-        const toggle = document.createElement('button');
-        toggle.className = 'toggle-html';
-        toggle.textContent = '展开 HTML 原文';
-
-        let expanded = false;
-        toggle.addEventListener('click', () => {
-          expanded = !expanded;
-          htmlBlock.classList.toggle('expanded', expanded);
-          htmlBlock.toggleAttribute('hidden', !expanded);
-          toggle.textContent = expanded ? '收起 HTML 原文' : '展开 HTML 原文';
-          scheduleLayout();
-        });
-
-        actions.insertBefore(toggle, actions.firstChild);
-        htmlBlock.hidden = true;
-      }
-      const text = record.content?.text || record.text || record.message;
-      let textBlock = null;
-      if (typeof text === 'string' && text.trim()) {
-        textBlock = document.createElement('div');
-        textBlock.className = 'record-body-text';
-        textBlock.textContent = text;
-      } else if (!htmlContent) {
-        const rawBlock = document.createElement('pre');
-        rawBlock.className = 'record-body-text';
-        rawBlock.textContent = JSON.stringify(record, null, 2);
-        textBlock = rawBlock;
-      }
-
-      if (actions.childNodes.length > 0) {
-        header.appendChild(actions);
-        wrapper.appendChild(header);
-      }
-      if (htmlBlock) {
-        body.appendChild(htmlBlock);
-      }
-      if (textBlock) {
-        body.appendChild(textBlock);
-      }
-      if (translatedText) {
-        const translationBlock = document.createElement('div');
-        translationBlock.className = 'record-translation';
-        translationBlock.textContent = translatedText;
-        body.appendChild(translationBlock);
-      }
-
-      if (Array.isArray(record.media) && record.media.length) {
-        const mediaBlock = document.createElement('div');
-        mediaBlock.className = 'record-media';
-        record.media.forEach((item, index) => {
-          const mediaLink = document.createElement('a');
-          mediaLink.href = resolveMediaLinkUrl(item, record.permalink);
-          mediaLink.target = '_blank';
-          mediaLink.rel = 'noreferrer noopener';
-          mediaLink.style.display = 'flex';
-          mediaLink.style.flexDirection = 'column';
-          mediaLink.style.gap = '6px';
-          mediaLink.style.marginTop = '10px';
-          mediaLink.style.textDecoration = 'none';
-
-          const previewUrl = resolveMediaPreviewUrl(item);
-          if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
-            const preview = document.createElement('img');
-            preview.src = previewUrl;
-            preview.alt = item.alt || `${item.type || 'media'} ${index + 1}`;
-            preview.loading = 'lazy';
-            preview.style.maxWidth = '100%';
-            preview.style.maxHeight = '220px';
-            preview.style.objectFit = 'cover';
-            preview.style.borderRadius = '10px';
-            mediaLink.appendChild(preview);
-          }
-
-          const label = document.createElement('span');
-          label.textContent = `${index + 1}. ${item.type}${item.alt ? ` (${item.alt})` : ''}`;
-          mediaLink.appendChild(label);
-
-          if (item.src) {
-            const source = document.createElement('span');
-            source.textContent = item.src;
-            source.style.fontSize = '12px';
-            source.style.wordBreak = 'break-all';
-            mediaLink.appendChild(source);
-          }
-
-          mediaBlock.appendChild(mediaLink);
-        });
-        body.appendChild(mediaBlock);
-      }
-
-      wrapper.appendChild(meta);
-      wrapper.appendChild(body);
-
-      fragment.appendChild(wrapper);
+    const cards = items.map((record) => {
+      const card = buildCard(record);
+      fragment.appendChild(card);
+      return { card, record };
     });
-
     listEl.appendChild(fragment);
+    // 先同步布局确定卡片宽度，再测量截断，否则按全宽折行会误判为短文本
+    layoutRecordCards();
+    cards.forEach(({ card }) => applyTextClamp(card));
     scheduleLayout();
   }
 
-  function updatePagerState() {
-    prevBtn.disabled = offset <= 0;
-    const hasMore = total != null ? offset + limit < total : lastCount === limit;
-    nextBtn.disabled = !hasMore;
+  function openRecordModal(record) {
+    if (!recordModal || !modalContent) {
+      return;
+    }
+    modalContent.innerHTML = '';
+
+    const meta = buildMeta(record);
+    modalContent.appendChild(meta);
+    const facts = buildFacts(record);
+    if (facts.childNodes.length) {
+      modalContent.appendChild(facts);
+    }
+
+    const body = buildBody(record, { detailed: true });
+    body.querySelector('.record-body-text')?.classList.remove('clamped');
+    const htmlBlock = body.querySelector('.record-body-html');
+    if (htmlBlock) {
+      htmlBlock.hidden = true;
+    }
+    modalContent.appendChild(body);
+
+    const actions = buildActions(record);
+    actions.classList.add('modal-actions');
+    modalContent.appendChild(actions);
+
+    if (!recordModal.open && typeof recordModal.showModal === 'function') {
+      recordModal.showModal();
+    }
+  }
+
+  function updateSummary() {
+    const totalText = total != null ? ` / 总计 ${total} 条` : '';
+    if (pagerSummaryEl) {
+      pagerSummaryEl.textContent = `已加载 ${records.length} 条${totalText}`;
+    }
+    if (titleHintEl) {
+      titleHintEl.textContent = total != null
+        ? `${total.toLocaleString('zh-CN')} 条存档`
+        : `${records.length.toLocaleString('zh-CN')} 条已加载`;
+    }
+  }
+
+  function updateEmptyState() {
+    const hasFilters = getActiveFilters().length > 0;
+    const isEmpty = records.length === 0 && !loading;
+    emptyEl.hidden = !isEmpty;
+
+    if (endStateEl) {
+      endStateEl.hidden = loading || loadFailed || records.length === 0 || hasMore;
+      endStateEl.textContent = `已加载全部 ${records.length.toLocaleString('zh-CN')} 条记录`;
+    }
+    if (!isEmpty || !emptyMessageEl || !emptyActionBtn) {
+      return;
+    }
+
+    if (!config?.historyUrl) {
+      emptyMessageEl.textContent = '还没有配置后端查询接口。';
+      emptyActionBtn.textContent = '前往设置';
+      emptyActionBtn.dataset.action = 'options';
+      emptyActionBtn.hidden = false;
+    } else if (loadFailed) {
+      emptyMessageEl.textContent = '加载失败，请检查接口配置或稍后重试。';
+      emptyActionBtn.textContent = '重新加载';
+      emptyActionBtn.dataset.action = 'retry';
+      emptyActionBtn.hidden = false;
+    } else if (hasFilters) {
+      emptyMessageEl.textContent = '没有符合当前筛选条件的记录。';
+      emptyActionBtn.textContent = '清除筛选';
+      emptyActionBtn.dataset.action = 'clear';
+      emptyActionBtn.hidden = false;
+    } else {
+      emptyMessageEl.textContent = '存档里还没有记录。';
+      emptyActionBtn.hidden = true;
+      delete emptyActionBtn.dataset.action;
+    }
+  }
+
+  async function loadRecords({ reset = false } = {}) {
+    if (loading) {
+      if (reset) {
+        pendingReset = true;
+      }
+      return;
+    }
+    if (!reset && !hasMore) {
+      return;
+    }
+    if (!config?.historyUrl) {
+      setStatus('未配置查询接口，请在扩展设置中填写。', true);
+      loadFailed = false;
+      hasMore = false;
+      updateEmptyState();
+      return;
+    }
+
+    loading = true;
+    loadFailed = false;
+    if (loaderEl) {
+      loaderEl.hidden = false;
+    }
+    if (reset) {
+      records = [];
+      listEl.innerHTML = '';
+      total = null;
+      hasMore = true;
+      listEl.style.height = '';
+    }
+    updateEmptyState();
+    setStatus(`正在加载… (已 ${records.length} 条)`);
+    refreshBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'fetchStoredRecords',
+        limit,
+        offset: records.length,
+        username: filterUsername || undefined,
+        text: filterText || undefined,
+        tweetId: filterTweetId || undefined,
+        language: filterLanguage || undefined,
+        page: filterPage || undefined,
+        hasTranslation: filterHasTranslation,
+        hasMedia: filterHasMedia
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || '未知错误');
+      }
+      if (pendingReset) {
+        return;
+      }
+      const items = Array.isArray(response.items)
+        ? response.items
+        : Array.isArray(response.raw)
+          ? response.raw
+          : [];
+      lastCount = items.length;
+
+      if (Number.isFinite(response.limit) && response.limit > 0) {
+        limit = response.limit;
+        if (limitInput) {
+          limitInput.value = limit;
+        }
+      }
+      if (Number.isFinite(response.total)) {
+        total = response.total;
+      }
+
+      records.push(...items);
+      appendCards(items);
+      hasMore = total != null ? records.length < total : lastCount === limit;
+
+      updateSummary();
+      setStatus(`更新于 ${updateTimeFormatter.format(new Date())}`);
+      if (shouldScrollTop) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        shouldScrollTop = false;
+      }
+    } catch (error) {
+      console.error('history: failed to fetch records', error);
+      setStatus(`查询失败：${error instanceof Error ? error.message : String(error)}`, true);
+      if (pagerSummaryEl && records.length === 0) {
+        pagerSummaryEl.textContent = '暂无数据';
+      }
+      lastCount = 0;
+      hasMore = false;
+      loadFailed = true;
+      shouldScrollTop = false;
+    } finally {
+      loading = false;
+      if (loaderEl) {
+        loaderEl.hidden = true;
+      }
+      refreshBtn.disabled = false;
+      if (pendingReset) {
+        pendingReset = false;
+        loadRecords({ reset: true });
+        return;
+      }
+      updateEmptyState();
+    }
+    prefillIfNeeded();
+  }
+
+  // 首屏或内容不足以滚动时自动预加载下一页
+  function prefillIfNeeded() {
+    layoutRecordCards();
+    if (
+      hasMore &&
+      !loading &&
+      document.documentElement.scrollHeight <= window.innerHeight + 4
+    ) {
+      loadRecords();
+    }
+  }
+
+  function onScroll() {
+    if (loading || !hasMore) {
+      return;
+    }
+    if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 800) {
+      loadRecords();
+    }
   }
 
   function isBlobMediaUrl(url) {
@@ -360,101 +802,6 @@
       return item.poster;
     }
     return fallbackUrl || '#';
-  }
-
-  async function fetchRecords(allowRetry = true) {
-    if (!config?.historyUrl) {
-      setStatus('未配置查询接口，请在扩展设置中填写。', true);
-      render([]);
-      total = null;
-      offset = 0;
-      lastCount = 0;
-      updatePagerState();
-      return;
-    }
-
-    setStatus(`正在查询… (offset=${offset}, limit=${limit})`);
-    console.debug('history: fetch params', {
-      limit,
-      offset,
-      username: filterUsername,
-      text: filterText,
-      tweetId: filterTweetId,
-      language: filterLanguage,
-      page: filterPage,
-      hasTranslation: filterHasTranslation,
-      hasMedia: filterHasMedia
-    });
-    refreshBtn.disabled = true;
-    nextBtn.disabled = true;
-    prevBtn.disabled = true;
-    try {
-      const response = await chrome.runtime.sendMessage({
-        type: 'fetchStoredRecords',
-        limit,
-        offset,
-        username: filterUsername || undefined,
-        text: filterText || undefined,
-        tweetId: filterTweetId || undefined,
-        language: filterLanguage || undefined,
-        page: filterPage || undefined,
-        hasTranslation: filterHasTranslation,
-        hasMedia: filterHasMedia
-      });
-      if (!response?.ok) {
-        throw new Error(response?.error || '未知错误');
-      }
-      const items = Array.isArray(response.items)
-        ? response.items
-        : Array.isArray(response.raw)
-        ? response.raw
-        : [];
-      lastCount = items.length;
-
-      if (Number.isFinite(response.limit) && response.limit > 0) {
-        limit = response.limit;
-        if (limitInput) {
-          limitInput.value = limit;
-        }
-      }
-      if (Number.isFinite(response.offset) && response.offset >= 0) {
-        offset = response.offset;
-      }
-      total = Number.isFinite(response.total) ? response.total : null;
-
-      if (items.length === 0 && offset > 0 && allowRetry) {
-        offset = Math.max(0, offset - limit);
-        return fetchRecords(false);
-      }
-
-      render(items);
-      const startIndex = items.length ? offset + 1 : offset;
-      const endIndex = offset + items.length;
-      const totalText = total != null ? ` / 总计 ${total} 条` : '';
-      setStatus(`展示 ${startIndex}-${endIndex} 条${totalText}`);
-      if (pagerSummaryEl) {
-        pagerSummaryEl.textContent =
-          total != null
-            ? `展示 ${startIndex}-${endIndex} 条 / 总计 ${total} 条`
-            : `展示 ${startIndex}-${endIndex} 条`;
-      }
-      if (shouldScrollTop) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        shouldScrollTop = false;
-      }
-    } catch (error) {
-      console.error('history: failed to fetch records', error);
-      setStatus(`查询失败：${error instanceof Error ? error.message : String(error)}`, true);
-      render([]);
-      if (pagerSummaryEl) {
-        pagerSummaryEl.textContent = '暂无数据';
-      }
-      lastCount = 0;
-      shouldScrollTop = false;
-    } finally {
-      refreshBtn.disabled = false;
-      updatePagerState();
-    }
   }
 
   async function handleDelete(record) {
@@ -479,8 +826,23 @@
       if (!response?.ok) {
         throw new Error(response?.error || '未知错误');
       }
-      setStatus(`已删除 ${identifier}，正在刷新…`);
-      await fetchRecords();
+      const key = recordIdentifier(record);
+      const card = key
+        ? listEl.querySelector(`[data-record-id="${CSS.escape(key)}"]`)
+        : null;
+      card?.remove();
+      records = records.filter((item) => recordIdentifier(item) !== key);
+      if (total != null) {
+        total = Math.max(0, total - 1);
+      }
+      scheduleLayout();
+      updateSummary();
+      updateEmptyState();
+      setStatus(`已删除 ${identifier}。`);
+      if (recordModal?.open) {
+        recordModal.close();
+      }
+      prefillIfNeeded();
     } catch (error) {
       console.error('history: failed to delete record', error);
       alert(`删除失败：${error instanceof Error ? error.message : String(error)}`);
@@ -508,8 +870,8 @@
       if (!response?.ok) {
         throw new Error(response?.error || '未知错误');
       }
-      setStatus(`翻译完成，刷新列表中…`);
-      await fetchRecords();
+      setStatus('翻译完成，正在更新卡片…');
+      await refreshSingleRecord(record);
     } catch (error) {
       console.error('history: failed to translate tweet', error);
       alert(`翻译失败：${error instanceof Error ? error.message : String(error)}`);
@@ -519,19 +881,47 @@
     }
   }
 
-  refreshBtn.addEventListener('click', () => fetchRecords());
-  prevBtn.addEventListener('click', () => {
-    if (offset <= 0) {
-      return;
+  // 翻译成功后精确拉取该条记录并原地替换卡片，避免全量刷新丢失滚动位置
+  async function refreshSingleRecord(record) {
+    const key = recordIdentifier(record);
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'fetchStoredRecords',
+        limit: 1,
+        offset: 0,
+        tweetId: String(record.tweetId ?? record.id)
+      });
+      const item = Array.isArray(response?.items) ? response.items[0] : null;
+      if (!response?.ok || !item) {
+        setStatus('翻译完成，滚动或刷新后显示最新翻译。');
+        return;
+      }
+      const index = records.findIndex((entry) => recordIdentifier(entry) === key);
+      if (index >= 0) {
+        records[index] = item;
+      }
+      const oldCard = key
+        ? listEl.querySelector(`[data-record-id="${CSS.escape(key)}"]`)
+        : null;
+      if (oldCard) {
+        const newCard = buildCard(item);
+        oldCard.replaceWith(newCard);
+        applyTextClamp(newCard);
+        scheduleLayout();
+      }
+      if (recordModal?.open) {
+        openRecordModal(item);
+      }
+      setStatus(`翻译完成：${record.id}`);
+    } catch (error) {
+      console.warn('history: failed to refresh translated record', error);
+      setStatus('翻译完成，滚动或刷新后显示最新翻译。');
     }
-    offset = Math.max(0, offset - limit);
+  }
+
+  refreshBtn.addEventListener('click', () => {
     shouldScrollTop = true;
-    fetchRecords();
-  });
-  nextBtn.addEventListener('click', () => {
-    offset += limit;
-    shouldScrollTop = true;
-    fetchRecords();
+    loadRecords({ reset: true });
   });
 
   limitInput.addEventListener('change', () => {
@@ -541,9 +931,8 @@
       return;
     }
     limit = value;
-    offset = 0;
     shouldScrollTop = true;
-    fetchRecords();
+    loadRecords({ reset: true });
   });
 
   optionsBtn.addEventListener('click', () => {
@@ -557,19 +946,33 @@
     if (listEl?.children.length) {
       scheduleLayout();
     }
+    prefillIfNeeded();
+  });
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  recordModal?.addEventListener('click', (event) => {
+    if (event.target === recordModal) {
+      recordModal.close();
+    }
+  });
+  document.getElementById('modalCloseBtn')?.addEventListener('click', () => {
+    recordModal?.close();
   });
 
   function applyFilters() {
-    filterUsername = usernameInput?.value.trim() ?? '';
+    filterUsername = usernameInput?.value.trim().replace(/^@/, '') ?? '';
     filterText = textInput?.value.trim() ?? '';
     filterTweetId = tweetIdInput?.value.trim() ?? '';
     filterLanguage = languageInput?.value.trim() ?? '';
     filterPage = pageInput?.value ?? '';
     filterHasTranslation = normalizeBooleanFilter(translationInput?.value ?? '');
     filterHasMedia = normalizeBooleanFilter(mediaInput?.value ?? '');
-    offset = 0;
     shouldScrollTop = true;
-    fetchRecords();
+    renderActiveFilters();
+    if (advancedFilters && window.matchMedia('(max-width: 640px)').matches) {
+      advancedFilters.open = false;
+    }
+    loadRecords({ reset: true });
   }
 
   function clearFilters() {
@@ -601,24 +1004,39 @@
     filterPage = '';
     filterHasTranslation = undefined;
     filterHasMedia = undefined;
-    offset = 0;
     shouldScrollTop = true;
-    fetchRecords();
+    renderActiveFilters();
+    loadRecords({ reset: true });
   }
 
-  function handleFilterKey(event) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      applyFilters();
-    }
-  }
-
-  searchBtn?.addEventListener('click', applyFilters);
+  searchForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    applyFilters();
+  });
   resetBtn?.addEventListener('click', clearFilters);
-  usernameInput?.addEventListener('keydown', handleFilterKey);
-  textInput?.addEventListener('keydown', handleFilterKey);
-  tweetIdInput?.addEventListener('keydown', handleFilterKey);
-  languageInput?.addEventListener('keydown', handleFilterKey);
+
+  emptyActionBtn?.addEventListener('click', () => {
+    if (emptyActionBtn.dataset.action === 'options') {
+      optionsBtn?.click();
+    } else if (emptyActionBtn.dataset.action === 'clear') {
+      clearFilters();
+    } else if (emptyActionBtn.dataset.action === 'retry') {
+      loadRecords({ reset: true });
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const target = event.target;
+    const isTyping =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLSelectElement ||
+      target instanceof HTMLTextAreaElement ||
+      target?.isContentEditable;
+    if (event.key === '/' && !isTyping && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      textInput?.focus();
+    }
+  });
 
   function buildExportUrl(format) {
     if (!config?.historyUrl) {
@@ -740,12 +1158,14 @@
   exportNdjsonBtn?.addEventListener('click', () => handleExport('ndjson'));
   exportCsvBtn?.addEventListener('click', () => handleExport('csv'));
 
+  renderActiveFilters();
+
   try {
     const response = await chrome.runtime.sendMessage({ type: 'getConfig' });
     if (response?.config) {
       config = response.config;
       setStatus('配置加载完成。');
-      await fetchRecords();
+      await loadRecords({ reset: true });
       return;
     }
   } catch (error) {
@@ -758,5 +1178,5 @@
     backendUrl: ''
   });
   setStatus('已从存储加载配置。');
-  fetchRecords();
+  loadRecords({ reset: true });
 })();

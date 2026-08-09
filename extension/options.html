@@ -292,8 +292,7 @@
 
       .field-help,
       .note,
-      #tokenStatus,
-      #bridgeStatusSummary {
+      #tokenStatus {
         color: var(--text-secondary);
         font-size: 0.82rem;
         line-height: 1.55;
@@ -373,12 +372,6 @@
         font-size: 0.8rem;
       }
 
-      .button-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-      }
-
       button {
         border: 1px solid transparent;
         border-radius: 999px;
@@ -402,61 +395,6 @@
         cursor: progress;
         transform: none;
         box-shadow: none;
-      }
-
-      .secondary-button {
-        background: var(--surface-muted);
-        color: var(--text-primary);
-        border-color: var(--surface-border);
-      }
-
-      .secondary-button:hover:not(:disabled) {
-        box-shadow: 0 10px 22px rgba(18, 38, 63, 0.12);
-      }
-
-      .bridge-config-group {
-        display: grid;
-        gap: 14px;
-      }
-
-      .bridge-output {
-        margin: 0;
-        padding: 14px 15px;
-        border-radius: var(--radius-md);
-        background: var(--surface-muted);
-        border: 1px solid var(--surface-border);
-        min-height: 150px;
-        max-height: 320px;
-        overflow: auto;
-        color: var(--text-primary);
-        white-space: pre-wrap;
-        word-break: break-word;
-        font-size: 0.84rem;
-        line-height: 1.55;
-      }
-
-      .bridge-preview {
-        width: 100%;
-        border: 1px solid var(--surface-border);
-        border-radius: var(--radius-md);
-        background: var(--surface-strong);
-      }
-
-      .toolbar-note {
-        display: inline-flex;
-        align-items: center;
-        min-height: 32px;
-        padding: 7px 12px;
-        border-radius: 999px;
-        background: var(--surface-muted);
-        color: var(--text-secondary);
-        font-size: 0.8rem;
-      }
-
-      #bridgeStatusSummary {
-        white-space: pre-line;
-        align-items: flex-start;
-        border-radius: var(--radius-md);
       }
 
       .submit-bar {
@@ -540,12 +478,11 @@
     <div class="page-shell">
       <header class="hero">
         <section class="hero-card">
-          <p class="eyebrow">Control Surface</p>
+          <p class="eyebrow">设置</p>
           <div>
             <h1>Twitter Stream Forwarder</h1>
             <p class="hero-copy">
-              这里不是单纯的“设置页”，而是这套本地采集工作台的控制中心。你可以同时管理采集落库、Browser Bridge、
-              HTTP relay 和翻译服务，让扩展、relay、backend 三层的职责更清晰。
+              集中管理本地缓存、批量推送、后端接口和翻译服务。日常只需要确认后端地址与缓存策略，其他配置按需填写。
             </p>
           </div>
           <div class="hero-pills">
@@ -561,8 +498,8 @@
             <p>只填一个 API 基础地址，扩展会自动拼出 <code>/ingest</code>、<code>/tweets</code> 和删除接口。</p>
           </div>
           <div class="summary-card warning">
-            <strong>Bridge 与 Relay</strong>
-            <p>Browser Bridge 负责页面操作，HTTP relay 负责把这些能力暴露给外部脚本和本地服务。</p>
+            <strong>本地缓存</strong>
+            <p>未开启后端推送时仍会保留最近记录，并按照条数上限自动淘汰旧数据。</p>
           </div>
           <div class="summary-card success">
             <strong>翻译服务</strong>
@@ -607,13 +544,13 @@
                   </label>
 
                   <label class="field">
-                    <span class="field-label">Batch Size</span>
+                    <span class="field-label">批量大小</span>
                     <input type="number" id="batchSize" name="batchSize" min="1" step="1" required />
                     <span class="field-help">达到这个数量后就会触发一次推送。</span>
                   </label>
 
                   <label class="field">
-                    <span class="field-label">Flush Interval (ms)</span>
+                    <span class="field-label">推送间隔（毫秒）</span>
                     <input type="number" id="flushIntervalMs" name="flushIntervalMs" min="1000" step="500" required />
                     <span class="field-help">即使没凑满批次，也会在这个最大等待时间后发送一次。</span>
                   </label>
@@ -621,163 +558,25 @@
               </div>
             </fieldset>
 
-            <fieldset class="panel">
-              <div class="panel-inner">
-                <legend class="panel-title">
-                  <strong>Browser Bridge</strong>
-                  <span>让扩展在真实浏览器会话里执行导航、截图、执行 JS、读取 cookies 等操作。</span>
-                </legend>
-                <div class="field-grid">
-                  <div class="checkbox-field">
-                    <label class="checkbox-label">
-                      <input type="checkbox" id="enableBrowserBridge" name="enableBrowserBridge" />
-                      <span class="checkbox-copy">
-                        <strong>启用扩展内 Browser Bridge</strong>
-                        <span>默认推荐本地模式，避免把浏览器控制能力扩散到不必要的地方。</span>
-                      </span>
-                    </label>
-                  </div>
-
-                  <label class="field">
-                    <span class="field-label">Adapter</span>
-                    <select id="bridgeAdapterType" name="bridgeAdapterType">
-                      <option value="local">Local adapter（推荐）</option>
-                      <option value="http">HTTP adapter</option>
-                    </select>
-                    <span class="field-help">`local` 直接走扩展内执行器；`http` 只在你外接服务时使用。</span>
-                  </label>
-
-                  <label class="field">
-                    <span class="field-label">默认执行目标</span>
-                    <select id="bridgeTargetMode" name="bridgeTargetMode">
-                      <option value="managed">扩展托管标签页（推荐）</option>
-                      <option value="active">当前活动标签页</option>
-                    </select>
-                    <span class="field-help">托管标签页更安全，活动标签页更适合临时调试。</span>
-                  </label>
-
-                  <div id="bridgeHttpConfig" class="bridge-config-group stack full">
-                    <label class="field">
-                      <span class="field-label">HTTP Endpoint</span>
-                      <input type="url" id="bridgeHttpEndpoint" name="bridgeHttpEndpoint" placeholder="http://127.0.0.1:3939/bridge" />
-                      <span class="field-help">HTTP adapter 约定调用 <code>&lt;endpoint&gt;/status</code> 与 <code>&lt;endpoint&gt;/execute</code>。</span>
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Bridge Token</span>
-                      <input type="text" id="bridgeSharedToken" name="bridgeSharedToken" autocomplete="off" placeholder="Optional bearer token" />
-                      <span class="field-help">只在 HTTP adapter 模式下使用，会通过 Bearer Token 发送。</span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-
-            <fieldset class="panel">
-              <div class="panel-inner">
-                <legend class="panel-title">
-                  <strong>HTTP Relay</strong>
-                  <span>把扩展的采集状态、最近推文和控制命令暴露给本地脚本或服务。</span>
-                </legend>
-                <div class="field-grid">
-                  <div class="checkbox-field">
-                    <label class="checkbox-label">
-                      <input type="checkbox" id="enableHttpRelaySync" name="enableHttpRelaySync" />
-                      <span class="checkbox-copy">
-                        <strong>启用本地 HTTP relay 同步</strong>
-                        <span>适合把扩展变成一个可被脚本控制和消费的数据源。</span>
-                      </span>
-                    </label>
-                  </div>
-
-                  <label class="field full">
-                    <span class="field-label">Relay Endpoint</span>
-                    <input type="url" id="relayHttpEndpoint" name="relayHttpEndpoint" placeholder="http://127.0.0.1:3939/bridge" />
-                    <span class="field-help">扩展会主动同步到 <code>/extension/sync</code>，并轮询命令队列。</span>
-                  </label>
-
-                  <label class="field full">
-                    <span class="field-label">Relay Token</span>
-                    <input type="text" id="relaySharedToken" name="relaySharedToken" autocomplete="off" placeholder="Optional bearer token" />
-                    <span class="field-help">启用后，外部程序可通过 relay 的 REST 接口发起采集、读取推文和查询状态。</span>
-                  </label>
-                </div>
-              </div>
-            </fieldset>
-
             <fieldset class="panel wide">
               <div class="panel-inner">
                 <legend class="panel-title">
-                  <strong>Browser Bridge Debug</strong>
-                  <span>这里是调试面板，不是日常必填项。适合做 smoke、截图、自检和历史排查。</span>
-                </legend>
-
-                <div id="bridgeStatusSummary" class="toolbar-note">正在读取 Browser Bridge 状态…</div>
-
-                <div class="field-grid">
-                  <label class="field full">
-                    <span class="field-label">Navigation URL</span>
-                    <input type="url" id="bridgeTargetUrl" name="bridgeTargetUrl" placeholder="https://x.com/home" />
-                  </label>
-
-                  <label class="field full">
-                    <span class="field-label">Evaluate JavaScript</span>
-                    <input type="text" id="bridgeEvalExpression" name="bridgeEvalExpression" placeholder="document.title" />
-                  </label>
-
-                  <label class="field full">
-                    <span class="field-label">Cookies URL</span>
-                    <input type="url" id="bridgeCookieUrl" name="bridgeCookieUrl" placeholder="https://x.com" />
-                    <span class="field-help">留空时默认读取当前 bridge 目标标签页对应 URL 的 cookies。</span>
-                  </label>
-                </div>
-
-                <div class="button-row">
-                  <button type="button" class="secondary-button" id="bridgeRefreshStatus">刷新状态</button>
-                  <button type="button" class="secondary-button" id="bridgeClearHistory">清空历史</button>
-                  <button type="button" class="secondary-button" id="bridgeExportHistory">导出历史</button>
-                  <button type="button" class="secondary-button" id="bridgeFocusManagedTab">查看托管标签页</button>
-                  <button type="button" class="secondary-button" id="bridgeListTabs">列出标签页</button>
-                  <button type="button" class="secondary-button" id="bridgeNavigate">打开 URL</button>
-                  <button type="button" class="secondary-button" id="bridgeRunEval">执行 JS</button>
-                  <button type="button" class="secondary-button" id="bridgeGetCookies">读取 Cookies</button>
-                  <button type="button" class="secondary-button" id="bridgeCaptureScreenshot">截取页面</button>
-                </div>
-
-                <pre id="bridgeResult" class="bridge-output">暂无执行结果。</pre>
-                <img id="bridgeScreenshotPreview" class="bridge-preview" alt="Browser Bridge screenshot preview" hidden />
-
-                <label class="field full">
-                  <span class="field-label">历史筛选</span>
-                  <select id="bridgeHistoryFilter" name="bridgeHistoryFilter">
-                    <option value="all">全部</option>
-                    <option value="failures">只看失败</option>
-                  </select>
-                </label>
-
-                <div class="note">最近命令历史</div>
-                <pre id="bridgeHistory" class="bridge-output">暂无历史。</pre>
-              </div>
-            </fieldset>
-
-            <fieldset class="panel wide">
-              <div class="panel-inner">
-                <legend class="panel-title">
-                  <strong>Translation Provider</strong>
+                  <strong>翻译服务</strong>
                   <span>配置推文翻译供应商。Token 由后端持有，前端只负责录入和状态显示。</span>
                 </legend>
                 <div class="field-grid">
                   <label class="field">
-                    <span class="field-label">Supplier</span>
+                    <span class="field-label">服务商</span>
                     <input type="text" id="translationSupplier" name="translationSupplier" placeholder="siliconflow" />
                   </label>
 
                   <label class="field">
-                    <span class="field-label">Provider Base URL</span>
+                    <span class="field-label">服务地址</span>
                     <input type="url" id="translationBaseUrl" name="translationBaseUrl" placeholder="https://api.siliconflow.cn/v1/chat/completions" />
                   </label>
 
                   <label class="field full">
-                    <span class="field-label">Bearer Token</span>
+                    <span class="field-label">访问 Token</span>
                     <input type="text" id="translationToken" name="translationToken" autocomplete="off" placeholder="Paste provider token" />
                     <span class="field-help" id="tokenStatus">Token 未设置。</span>
                   </label>
@@ -789,7 +588,7 @@
           <div class="submit-bar">
             <div class="submit-copy">
               <strong>保存配置</strong>
-              <span>提交后会同步更新扩展运行时配置，Bridge 状态也会随之刷新。</span>
+              <span>提交后会同步更新扩展运行时配置。</span>
               <div id="status" role="status"></div>
             </div>
             <button type="submit">保存设置</button>

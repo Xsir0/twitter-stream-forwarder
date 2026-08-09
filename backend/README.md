@@ -14,6 +14,7 @@ docker compose up --build -d
 ```
 
 - Docker 部署后默认在宿主机监听 `http://localhost:8002`（容器内部仍监听 `8000`）。
+- History Web 页面地址为 `http://localhost:8002/history`。
 - SQLite 数据保存在 `backend/data/`，已绑定到容器内 `/app/data`，容器重启不会丢失。
 - 更新代码后重新运行 `docker compose up --build -d` 使镜像生效。
 
@@ -29,7 +30,16 @@ uvicorn app.main:app --reload --port 8000
 
 默认会在 `backend/data/ingest.db` 中创建 SQLite 数据库。若需修改端口或监听地址，可调整 `uvicorn` 启动参数，例如 `--host 0.0.0.0 --port 9000`。
 
+## History Web 页面
+
+启动后端后访问 `/history`，无需安装 Chrome 扩展即可查询已经写入后端的推文。页面支持正文与作者搜索、高级筛选、无限加载、详情查看、单条删除、翻译，以及 CSV / NDJSON 导出。
+
+Web 页面通过同源请求直接调用后端接口，不依赖 `chrome.runtime` 或浏览器扩展配置。扩展仍负责从 X 页面采集并向后端写入数据。
+
 ## 接口说明
+
+- `GET /history`
+  - 功能：打开后端存档 Web 页面。
 
 - `POST /ingest`
   - 请求体：参照仓库根目录 `README.md` 中的推文批次格式。

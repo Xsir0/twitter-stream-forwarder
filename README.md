@@ -12,9 +12,10 @@ Chrome 扩展，用于在浏览 Twitter (X) 时监听页面上动态出现的 tw
 - 关闭推送时自动进入纯前端模式：只保存本地缓存，不依赖后端服务；已有待发送队列会保留，待重新开启推送后继续发送。
 - 本地缓存可限制最大条数，超过后自动淘汰最早记录。
 - 点击扩展图标直接打开侧边栏，查看实时队列、最近推送状态，并手动触发“立即推送”或清空列表。
-- 侧边栏会显示 Browser Bridge 状态卡片；开启后可以直接看到默认目标、托管标签页、最近命令和最近错误，并一键在 Bridge 目标里打开 `x.com/home`。
 - 最近捕获的推文会持久化在浏览器存储中，刷新或重启后仍可继续查看；开启推送后队列同样持久化。
 - 支持配置后端查询接口，侧边栏可刷新回显已存档的推文并支持删除。
+- 后端存档页提供正文/作者主搜索与可折叠高级筛选，可逐项移除当前条件；记录卡片会标注来源、语言、媒体和翻译状态，并通过详情弹窗完整阅读长文。
+- 启动后端后可直接访问 `/history` 使用同一套存档能力，不依赖扩展页面或 Chrome API。
 
 ## 文件结构
 
@@ -23,8 +24,8 @@ extension/
 ├── manifest.json         // MV3 清单
 ├── content-script.js     // 注入 twitter.com 页面收集推文
 ├── service-worker.js     // 批量队列、配置管理、推送逻辑
-├── sidepanel.html        // Chrome 侧边栏界面（队列/Bridge 状态）
-├── sidepanel.js          // 侧边栏逻辑（列表/Bridge 卡片）
+├── sidepanel.html        // Chrome 侧边栏界面（队列、缓存与推送状态）
+├── sidepanel.js          // 侧边栏逻辑（本地推文列表与常用操作）
 ├── history.html          // 后端存档查看页面
 ├── history.js            // 存档页面脚本
 ├── options.html          // 配置页面（推送开关、本地上限、后端地址、查询/删除接口、批量大小、刷新间隔）
@@ -32,16 +33,20 @@ extension/
 
 relay/
 └── http_relay.py         // 本地 HTTP relay（REST 导出 / 外部控制入口）
+
+backend/static/
+├── history.html          // 后端直接访问的 History Web 页面
+└── history.js            // 同源调用后端接口的页面逻辑
 ```
 
 ## 使用步骤
 
 1. 打开 Chrome -> `chrome://extensions/`，开启「开发者模式」。
 2. 选择“加载已解压的扩展程序”，指向此仓库中的 `extension/` 目录。
-3. 打开 Twitter/X 页面，扩展会自动开始捕获。点击浏览器工具栏里的扩展图标即可打开侧边栏面板，查看推文详情、Bridge 状态，并在需要时前往 `chrome://extensions/` 或侧边栏中的按钮进入“扩展程序选项”配置推送地址、查询接口、删除模板、批量大小与刷新间隔。
+3. 打开 Twitter/X 页面，扩展会自动开始捕获。点击浏览器工具栏里的扩展图标即可打开侧边栏面板，查看推文详情，并通过侧边栏中的设置按钮配置推送地址、缓存上限、批量大小与刷新间隔。
 4. 默认可直接使用纯前端模式：在设置页关闭“推送到后端”，推文只保存到本地缓存。
 5. 若需要写入你自己的服务，再在设置页开启“推送到后端”并配置 API 基础地址；只有“开关开启 + 地址已配置”时才会发送。
-6. 若后端提供查询接口，可在设置中填写 GET 地址；若支持删除，在模板中使用 `{id}` 或 `{tweetId}` 代表记录标识。侧边栏提供“新标签页查看”按钮，会打开扩展内的存档页面，并支持通过 `limit`/`offset` 分页刷新、删除后端记录。
+6. 启动仓库自带后端后，可访问 `http://localhost:8002/history` 查看、筛选、翻译、删除或导出后端存档；侧边栏仍可打开扩展内的存档页面。
 
 > 删除模板示例：`https://api.example.com/tweets/{id}` —— 点击删除时会用实际 `id` 或 `tweetId` 替换占位符并发送 `DELETE` 请求。
 
@@ -108,17 +113,7 @@ relay/
 - 关闭推送或未配置后端地址时，扩展不会进行推送，仅保存本地缓存；已进入待发送队列的数据不会被主动清空。
 - 存档页中的 `content.html` 会以转义后的源码形式展示，不会直接作为扩展页面 DOM 回灌执行。
 - 对包含图片/视频的推文，内容脚本会在提取前短暂等待懒加载资源可用；侧边栏与存档页会展示已抓到的媒体预览和资源链接。
-- Browser Bridge 默认仍是扩展内能力：设置页可执行 `tabs / navigate / exec / cookies / screenshot` 调试命令，侧边栏则负责显示 Bridge 状态和提供最常用的快速入口。
-- Browser Bridge 内部已经抽成 `adapter` 层；当前支持 `local adapter`，也预留了可选 `http adapter`。HTTP 模式约定对接 `<endpoint>/status` 与 `<endpoint>/execute`，并且状态读取会在短超时后回退，避免设置页长时间卡在“正在读取 Bridge 状态…”。默认仍是本地独立运行。
-- Browser Bridge 会记录最近命令历史；设置页提供完整历史，支持按“全部 / 只看失败”筛选并导出 JSON，侧边栏显示最近几条，便于定位失败原因和回溯操作。
-- 设置页和侧边栏都支持一键清空 Browser Bridge 的调试历史；该动作会清掉最近命令、最近错误和最近自检，但不会关闭 Bridge 或销毁托管标签页。
-- 设置页和侧边栏都支持直接聚焦当前托管标签页，便于把自检结果和真实页面联动起来看。
-- 侧边栏支持自动采集任务：可直接在托管标签页中启动 `Home` 或 `Bookmarks` 自动滚动，设置最大推文数和最大时长，并支持暂停、继续、停止与实时状态查看。
-- 侧边栏支持一键导出 Bookmarks JSON：会启动 `Bookmarks` 自动滚动，连续触底或达到“导出条数上限”后把本次任务收集到的 tweet 对象数组下载为 `.json` 文件；也支持不滚动页面，直接手动导出当前本地缓存中的 Bookmarks。X 页面当前没有稳定暴露“加入书签时间”，所以扩展不会用发布时间冒充收藏时间。
-- 侧边栏支持一键运行 Browser Bridge 自检：它会在托管标签页里打开 `https://x.com/home`、检查页面可达性与 tweet article 数量，并对“需要登录 / 页面可达但未捕获 / 成功捕获”等结果做区分。
-- 自检结果会同时给出建议文案，例如“先登录 X”“页面可达但建议滚动时间线再试”，减少手动排查成本。
-- 现在还提供一个可选的本地 HTTP relay：扩展可以主动同步最近推文与采集状态到本地 relay，外部脚本可通过 REST 读取 `timeline/bookmarks` 数据并发起自动采集控制。
-- 侧边栏里的 Browser Bridge 卡片现在也会显示 HTTP relay 状态、最近同步和最近外部命令；点击“刷新”会主动触发一次 relay 同步和命令轮询，减少等待告警周期的时间。
+- Bridge/Relay 的后台兼容实现仍保留给开发调试，但不再出现在日常侧边栏和设置页中。
 - 开启推送且配置后端地址后，扩展才会写入发送队列并推送数据。
 - 后端推送失败时，扩展会保留本地队列并按退避策略重试，不会按固定短周期持续重试。
 - 本地缓存保存在 `chrome.storage` 中，数量受“本地最多保存条数”限制，超出后会自动删除最早记录。
@@ -218,41 +213,9 @@ python3 relay/http_relay.py \
   --state-file relay/data/relay-state.json
 ```
 
-### 扩展如何接入 relay
+### 扩展接入说明
 
-1. 打开扩展设置页 `options`
-2. 开启 `启用扩展内 Browser Bridge`
-3. 保持 `Adapter = Local adapter`
-4. 开启 `启用本地 HTTP relay 同步`
-5. 在 `Relay Endpoint` 中填写：
-
-```text
-http://127.0.0.1:3939/bridge
-```
-
-6. 如果 relay 启动时设置了 `--token`，把同一个值填入 `Relay Token`
-
-建议同时保持：
-
-- `默认执行目标 = 扩展托管标签页`
-
-这样自动采集会在托管标签页运行，不打断你当前浏览的页面。
-
-### 接入后侧边栏会显示什么
-
-侧边栏里的 `Browser Bridge` 卡片会额外显示：
-
-1. `HTTP Relay`
-2. `最近同步`
-3. `Relay 详情`
-
-点击侧边栏里的 `刷新`，会主动做三件事：
-
-1. 读取当前 Bridge 状态
-2. 触发一次 relay 同步
-3. 拉取一次 relay 命令
-
-这比只等 `chrome.alarms` 周期更适合手动联调。
+日常侧边栏和设置页已经移除 Bridge/Relay 入口。下面内容只作为现有后台兼容实现和 relay 协议的开发参考；普通扩展使用无需启动或配置 relay。
 
 ### relay 的工作流程
 
@@ -641,15 +604,7 @@ Authorization: Bearer <token>
    - 扩展会在进度更新和新推文写入时主动同步
    - 实时性会明显更好
 
-如果你在手动联调，最有效的动作是：
-
-1. 在侧边栏点 `刷新`
-
-因为它会立即触发：
-
-1. relay 同步
-2. relay 命令轮询
-3. Bridge 状态刷新
+日常界面不再提供手动刷新 relay 的入口；保留此兼容链路时，需要依赖后台轮询或直接调试 Service Worker。
 
 ### 排障
 
@@ -674,24 +629,15 @@ curl http://127.0.0.1:3939/bridge/status
 - `captureJob`
 - `exportedTweetCount`
 
-3. 看侧边栏里的：
-
-- `HTTP Relay`
-- `最近同步`
-- `Relay 详情`
-- `最近错误`
-
-4. 如果 `lastSyncAt` 一直是 `null`
+3. 如果 `lastSyncAt` 一直是 `null`
    - 说明扩展还没成功同步到 relay
-   - 先检查设置页里的 `Relay Endpoint`
-   - 然后在侧边栏点一次 `刷新`
+   - 需要在开发调试中检查旧配置项 `enableHttpRelaySync` 与 `relayHttpEndpoint`
 
-5. 如果 `pendingCommandCount` 一直不降
+4. 如果 `pendingCommandCount` 一直不降
    - 说明扩展还没成功轮询并执行 relay 命令
-   - 先确认 Browser Bridge 已开启
-   - 再点一次侧边栏 `刷新`
+   - 检查 Service Worker 日志与兼容配置
 
-6. 如果 `/tweets` 为空
+5. 如果 `/tweets` 为空
    - 说明 relay 当前还没收到实际 tweet
    - 先确认采集任务真的在 `running`
    - 再看托管标签页是否真的打开到了 `home` 或 `bookmarks`

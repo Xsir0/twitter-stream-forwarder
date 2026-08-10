@@ -6,8 +6,12 @@
 
   const pendingTweets = [];
   const observedArticles = new WeakSet();
+  const processingArticles = new WeakMap();
+  const articleCaptureStates = new WeakMap();
   let flushTimerId = null;
   const FLUSH_DELAY_MS = 2000;
+  const INITIAL_MEDIA_SETTLE_MS = 450;
+  const MEDIA_ENRICHMENT_DELAYS_MS = [1000, 3000];
   const ALLOWED_PATHS = new Set(['/home', '/i/bookmarks']);
   const ALLOWED_HOSTS = new Set(['x.com', 'twitter.com', 'mobile.twitter.com']);
   const PROMOTED_KEYWORDS = ['promoted', '推广', '广告', '赞助', 'sponsored'];
@@ -150,7 +154,22 @@
     });
   }
 
-  async function processArticle(article) {
+  function processArticle(article) {
+    const existingTask = processingArticles.get(article);
+    if (existingTask) {
+      return existingTask;
+    }
+
+    const task = processArticleOnce(article).finally(() => {
+      if (processingArticles.get(article) === task) {
+        processingArticles.delete(article);
+      }
+    });
+    processingArticles.set(article, task);
+    return task;
+  }
+
+  async function processArticleOnce(article) {
     if (!isAllowedRoute()) {
       return;
     }
@@ -167,8 +186,8 @@
       return;
     }
 
-    pendingTweets.push(tweet);
-    scheduleFlush();
+    enqueueCapturedTweet(tweet);
+    scheduleArticleEnrichment(article, tweet);
   }
 
   function getAutoCaptureSnapshot() {
@@ -220,9 +239,7 @@
     const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]')).filter(
       (article) => !isNestedTweetArticle(article)
     );
-    for (const article of articles) {
-      await processArticle(article);
-    }
+    await Promise.all(articles.map((article) => processArticle(article)));
     await flushPendingTweets();
   }
 
@@ -403,6 +420,14 @@
   }
 
   async function waitForMediaAssets(article) {
+    if (!hasPotentialMedia(article) && !hasPotentialQuotedTweet(article)) {
+      await waitFor(
+        () => hasPotentialMedia(article) || hasPotentialQuotedTweet(article),
+        INITIAL_MEDIA_SETTLE_MS,
+        75
+      ).catch(() => {});
+    }
+
     if (!hasPotentialMedia(article)) {
       return;
     }
@@ -482,6 +507,177 @@
         ].join(', ')
       )
     );
+  }
+
+  function hasPotentialQuotedTweet(article) {
+    return Boolean(findQuotedTweetScope(article));
+  }
+
+  function enqueueCapturedTweet(tweet) {
+    if (!tweet?.tweetId) {
+      return false;
+    }
+
+    const existingIndex = pendingTweets.findIndex((item) => item?.tweetId === tweet.tweetId);
+    if (existingIndex >= 0) {
+      const existing = pendingTweets[existingIndex];
+      const merged = mergeCapturedTweet(existing, tweet);
+      if (getTweetCompletenessScore(merged) <= getTweetCompletenessScore(existing)) {
+        return false;
+      }
+      pendingTweets[existingIndex] = merged;
+    } else {
+      pendingTweets.push(tweet);
+    }
+
+    scheduleFlush();
+    return true;
+  }
+
+  function scheduleArticleEnrichment(article, initialTweet) {
+    const existingState = articleCaptureStates.get(article);
+    if (existingState) {
+      existingState.latestTweet = mergeCapturedTweet(existingState.latestTweet, initialTweet);
+      return;
+    }
+
+    const state = {
+      latestTweet: initialTweet,
+      completed: false
+    };
+    articleCaptureStates.set(article, state);
+
+    MEDIA_ENRICHMENT_DELAYS_MS.forEach((delayMs, index) => {
+      window.setTimeout(() => {
+        const isLastAttempt = index === MEDIA_ENRICHMENT_DELAYS_MS.length - 1;
+        if (!state.completed && article.isConnected && isAllowedRoute()) {
+          const enrichedTweet = extractTweetData(article);
+          if (enrichedTweet?.tweetId === state.latestTweet?.tweetId) {
+            const merged = mergeCapturedTweet(state.latestTweet, enrichedTweet);
+            if (
+              getTweetCompletenessScore(merged) >
+              getTweetCompletenessScore(state.latestTweet)
+            ) {
+              state.latestTweet = merged;
+              enqueueCapturedTweet({
+                ...merged,
+                captureRevision: 'enrichment'
+              });
+            }
+          }
+        }
+        if (isLastAttempt) {
+          state.completed = true;
+        }
+      }, delayMs);
+    });
+  }
+
+  function mergeCapturedTweet(existing, incoming) {
+    if (!existing) {
+      return incoming;
+    }
+    if (!incoming) {
+      return existing;
+    }
+
+    const existingMediaScore = getStructuredCompletenessScore(existing.media);
+    const incomingMediaScore = getStructuredCompletenessScore(incoming.media);
+    const existingQuoteScore = getStructuredCompletenessScore(existing.quotedTweet);
+    const incomingQuoteScore = getStructuredCompletenessScore(incoming.quotedTweet);
+
+    return {
+      ...existing,
+      ...incoming,
+      permalink: incoming.permalink || existing.permalink || null,
+      capturedAt: existing.capturedAt || incoming.capturedAt || null,
+      author: mergeNonEmptyObjects(existing.author, incoming.author),
+      content: {
+        text: chooseLongerText(existing.content?.text, incoming.content?.text),
+        html: chooseLongerText(existing.content?.html, incoming.content?.html)
+      },
+      createdAt: incoming.createdAt || existing.createdAt || null,
+      language: incoming.language || existing.language || null,
+      metrics: mergeMetricObjects(existing.metrics, incoming.metrics),
+      media: incomingMediaScore > existingMediaScore ? incoming.media : existing.media,
+      quotedTweet:
+        incomingQuoteScore > existingQuoteScore ? incoming.quotedTweet : existing.quotedTweet,
+      context: mergeNonEmptyObjects(existing.context, incoming.context)
+    };
+  }
+
+  function mergeNonEmptyObjects(existing, incoming) {
+    const merged = { ...(existing || {}) };
+    Object.entries(incoming || {}).forEach(([key, value]) => {
+      if (value !== null && value !== undefined && value !== '') {
+        merged[key] = value;
+      }
+    });
+    return Object.keys(merged).length > 0 ? merged : null;
+  }
+
+  function mergeMetricObjects(existing, incoming) {
+    const merged = { ...(existing || {}) };
+    Object.entries(incoming || {}).forEach(([key, value]) => {
+      if (Number.isFinite(value)) {
+        const current = merged[key];
+        merged[key] = Number.isFinite(current) ? Math.max(current, value) : value;
+      }
+    });
+    return Object.keys(merged).length > 0 ? merged : null;
+  }
+
+  function chooseLongerText(existing, incoming) {
+    const existingText = typeof existing === 'string' ? existing : '';
+    const incomingText = typeof incoming === 'string' ? incoming : '';
+    return incomingText.length > existingText.length ? incoming : existing || incoming || null;
+  }
+
+  function getTweetCompletenessScore(tweet) {
+    if (!tweet || typeof tweet !== 'object') {
+      return 0;
+    }
+    const textLength = Math.min(2000, tweet.content?.text?.length || 0);
+    const htmlLength = Math.min(4000, tweet.content?.html?.length || 0);
+    return (
+      textLength +
+      htmlLength / 4 +
+      getStructuredCompletenessScore(tweet.media) * 100 +
+      getStructuredCompletenessScore(tweet.quotedTweet) * 50 +
+      getStructuredCompletenessScore(tweet.author) * 2
+    );
+  }
+
+  function getStructuredCompletenessScore(value, depth = 0) {
+    if (value === null || value === undefined || depth > 6) {
+      return 0;
+    }
+    if (typeof value === 'string') {
+      if (!value.trim()) {
+        return 0;
+      }
+      return value.startsWith('blob:') ? 0.5 : 1 + Math.min(value.length, 200) / 200;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return 1;
+    }
+    if (Array.isArray(value)) {
+      return value.length * 4 + value.reduce(
+        (score, item) => score + getStructuredCompletenessScore(item, depth + 1),
+        0
+      );
+    }
+    if (typeof value === 'object') {
+      return Object.entries(value).reduce(
+        (score, [key, item]) =>
+          score +
+          (item === null || item === undefined ? 0 : 1) +
+          (/^(?:poster|playbackUrl)$/i.test(key) ? 2 : 0) +
+          getStructuredCompletenessScore(item, depth + 1),
+        0
+      );
+    }
+    return 0;
   }
 
   function scheduleFlush() {
@@ -1514,11 +1710,64 @@
     if (quotedDepth > MAX_QUOTED_TWEET_DEPTH) {
       return null;
     }
-    const quoted = article.querySelector('div[data-testid="quoted-tweet"] article[data-testid="tweet"]');
+    const quoted = findQuotedTweetScope(article);
     if (!quoted) {
       return null;
     }
     return extractTweetData(quoted, quotedDepth);
+  }
+
+  function findQuotedTweetScope(article) {
+    if (!article?.querySelector) {
+      return null;
+    }
+
+    const explicitContainer = article.querySelector('div[data-testid="quoted-tweet"]');
+    if (explicitContainer) {
+      return (
+        explicitContainer.querySelector('article[data-testid="tweet"]') || explicitContainer
+      );
+    }
+
+    const rootPermalink = article.querySelector('a[href*="/status/"][role="link"]');
+    const rootHref = rootPermalink?.getAttribute('href');
+    if (!rootHref) {
+      return null;
+    }
+    const rootTweetId = extractTweetId(normalizePermalink(rootHref));
+    if (!rootTweetId) {
+      return null;
+    }
+
+    const statusLinks = article.querySelectorAll('a[href*="/status/"]');
+    for (const link of statusLinks) {
+      const href = link.getAttribute('href');
+      if (!href) {
+        continue;
+      }
+      const linkedTweetId = extractTweetId(normalizePermalink(href));
+      if (!linkedTweetId || linkedTweetId === rootTweetId) {
+        continue;
+      }
+
+      const nestedArticle = link.closest('article[data-testid="tweet"]');
+      if (nestedArticle && nestedArticle !== article) {
+        return nestedArticle;
+      }
+
+      const roleContainer = link.closest('div[role="link"]');
+      if (
+        roleContainer &&
+        article.contains(roleContainer) &&
+        roleContainer.querySelector(
+          'div[data-testid="User-Name"], div[data-testid="tweetText"], div[data-testid="tweetPhoto"]'
+        )
+      ) {
+        return roleContainer;
+      }
+    }
+
+    return null;
   }
 
   async function handleSyncCapturePage(message) {

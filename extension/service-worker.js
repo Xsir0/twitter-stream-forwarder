@@ -190,6 +190,130 @@ function normalizeTweetId(rawTweetId) {
   return value || null;
 }
 
+function getStructuredCompletenessScore(value, depth = 0) {
+  if (value === null || value === undefined || depth > 6) {
+    return 0;
+  }
+  if (typeof value === 'string') {
+    if (!value.trim()) {
+      return 0;
+    }
+    return value.startsWith('blob:') ? 0.5 : 1 + Math.min(value.length, 200) / 200;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return 1;
+  }
+  if (Array.isArray(value)) {
+    return value.length * 4 + value.reduce(
+      (score, item) => score + getStructuredCompletenessScore(item, depth + 1),
+      0
+    );
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value).reduce(
+      (score, [key, item]) =>
+        score +
+        (item === null || item === undefined ? 0 : 1) +
+        (/^(?:poster|playbackUrl)$/i.test(key) ? 2 : 0) +
+        getStructuredCompletenessScore(item, depth + 1),
+      0
+    );
+  }
+  return 0;
+}
+
+function getTweetCompletenessScore(tweet) {
+  if (!tweet || typeof tweet !== 'object') {
+    return 0;
+  }
+  const textLength = Math.min(2000, tweet.content?.text?.length || 0);
+  const htmlLength = Math.min(4000, tweet.content?.html?.length || 0);
+  return (
+    textLength +
+    htmlLength / 4 +
+    getStructuredCompletenessScore(tweet.media) * 100 +
+    getStructuredCompletenessScore(tweet.quotedTweet) * 50 +
+    getStructuredCompletenessScore(tweet.author) * 2
+  );
+}
+
+function chooseLongerText(existing, incoming) {
+  const existingText = typeof existing === 'string' ? existing : '';
+  const incomingText = typeof incoming === 'string' ? incoming : '';
+  return incomingText.length > existingText.length ? incoming : existing || incoming || null;
+}
+
+function mergeNonEmptyObjects(existing, incoming) {
+  const merged = { ...(existing || {}) };
+  Object.entries(incoming || {}).forEach(([key, value]) => {
+    if (value !== null && value !== undefined && value !== '') {
+      merged[key] = value;
+    }
+  });
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+function mergeMetricObjects(existing, incoming) {
+  const merged = { ...(existing || {}) };
+  Object.entries(incoming || {}).forEach(([key, value]) => {
+    if (Number.isFinite(value)) {
+      const current = merged[key];
+      merged[key] = Number.isFinite(current) ? Math.max(current, value) : value;
+    }
+  });
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+function mergeTweetRecords(existing, incoming) {
+  if (!existing) {
+    return incoming;
+  }
+  if (!incoming) {
+    return existing;
+  }
+
+  const existingMediaScore = getStructuredCompletenessScore(existing.media);
+  const incomingMediaScore = getStructuredCompletenessScore(incoming.media);
+  const existingQuoteScore = getStructuredCompletenessScore(existing.quotedTweet);
+  const incomingQuoteScore = getStructuredCompletenessScore(incoming.quotedTweet);
+
+  return {
+    ...existing,
+    ...incoming,
+    permalink: incoming.permalink || existing.permalink || null,
+    capturedAt: existing.capturedAt || incoming.capturedAt || null,
+    author: mergeNonEmptyObjects(existing.author, incoming.author),
+    content: {
+      text: chooseLongerText(existing.content?.text, incoming.content?.text),
+      html: chooseLongerText(existing.content?.html, incoming.content?.html)
+    },
+    createdAt: incoming.createdAt || existing.createdAt || null,
+    language: incoming.language || existing.language || null,
+    metrics: mergeMetricObjects(existing.metrics, incoming.metrics),
+    media: incomingMediaScore > existingMediaScore ? incoming.media : existing.media,
+    quotedTweet:
+      incomingQuoteScore > existingQuoteScore ? incoming.quotedTweet : existing.quotedTweet,
+    context: mergeNonEmptyObjects(existing.context, incoming.context),
+    recordedAt: existing.recordedAt || incoming.recordedAt || null
+  };
+}
+
+function findTweetIndexByIdentifiers(tweets, tweetId, permalink) {
+  const normalizedId = normalizeTweetId(tweetId);
+  const normalizedPermalink = typeof permalink === 'string' ? permalink.trim() : null;
+  return tweets.findIndex((tweet) => {
+    const existingId = normalizeTweetId(tweet?.tweetId);
+    if (normalizedId && existingId === normalizedId) {
+      return true;
+    }
+    const existingPermalink =
+      typeof tweet?.permalink === 'string' ? tweet.permalink.trim() : null;
+    return Boolean(
+      normalizedPermalink && existingPermalink && existingPermalink === normalizedPermalink
+    );
+  });
+}
+
 function isTweetCapturedLocally(tweetId, permalink) {
   const normalizedId = normalizeTweetId(tweetId);
   const normalizedPermalink = typeof permalink === 'string' ? permalink.trim() : null;
@@ -820,16 +944,33 @@ function appendCaptureExportTweets(rawTweets, context) {
   const recordedAt = new Date().toISOString();
   let appended = 0;
   for (const rawTweet of rawTweets) {
+    const key = getCaptureExportKey(rawTweet);
+    if (!key) {
+      continue;
+    }
+
+    if (state.captureExport.tweetKeys.has(key)) {
+      const existingIndex = state.captureExport.tweets.findIndex(
+        (tweet) => getCaptureExportKey(tweet) === key
+      );
+      if (existingIndex >= 0) {
+        const existing = state.captureExport.tweets[existingIndex];
+        const merged = mergeTweetRecords(existing, {
+          ...rawTweet,
+          context: { ...context }
+        });
+        if (getTweetCompletenessScore(merged) > getTweetCompletenessScore(existing)) {
+          state.captureExport.tweets[existingIndex] = merged;
+        }
+      }
+      continue;
+    }
+
     if (
       state.captureJob.maxTweets > 0 &&
       state.captureExport.tweets.length >= state.captureJob.maxTweets
     ) {
       break;
-    }
-
-    const key = getCaptureExportKey(rawTweet);
-    if (!key || state.captureExport.tweetKeys.has(key)) {
-      continue;
     }
 
     const normalizedTweetId = normalizeTweetId(rawTweet?.tweetId);
@@ -2438,12 +2579,54 @@ function queueTweets(rawTweets, context) {
     return [];
   }
 
-  const deduped = [];
+  const newTweets = [];
+  let recentTweetsChanged = false;
+  let queueChanged = false;
   for (const tweet of rawTweets) {
     const normalizedTweetId = normalizeTweetId(tweet?.tweetId);
     if (!normalizedTweetId) {
       continue;
     }
+
+    const contextualTweet = {
+      ...tweet,
+      tweetId: normalizedTweetId,
+      context: { ...context }
+    };
+    const recentIndex = findTweetIndexByIdentifiers(
+      state.recentTweets,
+      normalizedTweetId,
+      tweet?.permalink ?? null
+    );
+    if (recentIndex >= 0) {
+      const existingRecent = state.recentTweets[recentIndex];
+      const mergedRecent = mergeTweetRecords(existingRecent, contextualTweet);
+      if (
+        getTweetCompletenessScore(mergedRecent) <=
+        getTweetCompletenessScore(existingRecent)
+      ) {
+        continue;
+      }
+
+      state.recentTweets[recentIndex] = mergedRecent;
+      recentTweetsChanged = true;
+
+      if (canPushToBackend()) {
+        const queueIndex = findTweetIndexByIdentifiers(
+          state.queue,
+          normalizedTweetId,
+          tweet?.permalink ?? null
+        );
+        if (queueIndex >= 0) {
+          state.queue[queueIndex] = mergeTweetRecords(state.queue[queueIndex], mergedRecent);
+        } else {
+          state.queue.push(mergedRecent);
+        }
+        queueChanged = true;
+      }
+      continue;
+    }
+
     if (isTweetCapturedLocally(normalizedTweetId, tweet?.permalink ?? null)) {
       continue;
     }
@@ -2451,26 +2634,33 @@ function queueTweets(rawTweets, context) {
     if (duplicate) {
       continue;
     }
-    deduped.push({
-      ...tweet,
-      tweetId: normalizedTweetId,
-      context: { ...context }
+    newTweets.push(contextualTweet);
+  }
+
+  const recordedTweets = recordRecentTweets(newTweets);
+  if (recentTweetsChanged) {
+    persistRecentTweets();
+    notifyCapturedTweetsUpdated('tweetsEnriched');
+    syncRelaySnapshot('tweetsEnriched').catch((error) => {
+      updateRelayState({
+        lastSyncError: error instanceof Error ? error.message : String(error)
+      });
     });
   }
-
-  if (deduped.length === 0) {
-    return [];
-  }
-
-  const recordedTweets = recordRecentTweets(deduped);
 
   if (!canPushToBackend()) {
     return recordedTweets;
   }
 
-  state.queue.push(...deduped);
-  persistQueue();
+  if (newTweets.length > 0) {
+    state.queue.push(...newTweets);
+    queueChanged = true;
+  }
+  if (!queueChanged) {
+    return recordedTweets;
+  }
 
+  persistQueue();
   if (state.queue.length >= state.config.batchSize) {
     flushQueue('batch');
   } else {

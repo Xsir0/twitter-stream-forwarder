@@ -140,6 +140,115 @@ def _serialize_optional_json(raw: str | None) -> Any:
         return None
 
 
+def _structured_completeness_score(value: Any, depth: int = 0) -> float:
+    """Estimate how much usable information a nested payload contains."""
+    if value is None or depth > 6:
+        return 0
+    if isinstance(value, str):
+        if not value.strip():
+            return 0
+        return 0.5 if value.startswith("blob:") else 1 + min(len(value), 200) / 200
+    if isinstance(value, (int, float, bool)):
+        return 1
+    if isinstance(value, list):
+        return len(value) * 4 + sum(
+            _structured_completeness_score(item, depth + 1) for item in value
+        )
+    if isinstance(value, dict):
+        score = 0.0
+        for key, item in value.items():
+            if item is None:
+                continue
+            score += 1
+            if key.lower() in {"poster", "playbackurl"}:
+                score += 2
+            score += _structured_completeness_score(item, depth + 1)
+        return score
+    return 0
+
+
+def _choose_longer_text(current: str | None, incoming: str | None) -> str | None:
+    current_text = current or ""
+    incoming_text = incoming or ""
+    return incoming if len(incoming_text) > len(current_text) else current or incoming
+
+
+def _update_existing_tweet(
+    existing: models.Tweet, tweet: schemas.TweetPayload
+) -> bool:
+    """Merge only missing or demonstrably richer fields into an existing tweet."""
+    changed = False
+
+    def fill_missing(attribute: str, incoming: Any) -> None:
+        nonlocal changed
+        if incoming is None or incoming == "":
+            return
+        if getattr(existing, attribute) in {None, ""}:
+            setattr(existing, attribute, incoming)
+            changed = True
+
+    fill_missing("permalink", tweet.permalink)
+    fill_missing("captured_at", tweet.captured_at)
+    fill_missing("created_at", tweet.created_at)
+    fill_missing("language", tweet.language)
+
+    author = tweet.author
+    if author:
+        fill_missing("author_display_name", author.display_name)
+        fill_missing("author_username", author.username)
+        fill_missing("author_profile_url", author.profile_url)
+        fill_missing("author_avatar_url", author.avatar_url)
+
+    content = tweet.content
+    if content:
+        richer_text = _choose_longer_text(existing.content_text, content.text)
+        if richer_text != existing.content_text:
+            existing.content_text = richer_text
+            changed = True
+        richer_html = _choose_longer_text(existing.content_html, content.html)
+        if richer_html != existing.content_html:
+            existing.content_html = richer_html
+            changed = True
+
+    metrics = tweet.metrics
+    if metrics:
+        for attribute in ("replies", "retweets", "quotes", "likes", "views"):
+            incoming_value = getattr(metrics, attribute)
+            current_value = getattr(existing, attribute)
+            if incoming_value is not None and (
+                current_value is None or incoming_value > current_value
+            ):
+                setattr(existing, attribute, incoming_value)
+                changed = True
+
+    incoming_media = (
+        [item.model_dump(exclude_none=True, by_alias=True) for item in tweet.media]
+        if tweet.media
+        else None
+    )
+    current_media = _serialize_media(existing.media)
+    if _structured_completeness_score(incoming_media) > _structured_completeness_score(
+        current_media
+    ):
+        existing.media = json.dumps(incoming_media)
+        changed = True
+
+    incoming_quote = tweet.quoted_tweet
+    current_quote = _serialize_optional_json(existing.quoted_tweet)
+    if _structured_completeness_score(incoming_quote) > _structured_completeness_score(
+        current_quote
+    ):
+        existing.quoted_tweet = json.dumps(incoming_quote)
+        changed = True
+
+    context = tweet.context
+    if context:
+        fill_missing("tab_id", context.tab_id)
+        fill_missing("page_url", context.page_url)
+
+    return changed
+
+
 def _normalize_optional_string(value: str | None) -> str | None:
     if value is None:
         return None
@@ -349,11 +458,11 @@ def ingest_batch(
         for tweet in payload.tweets
         if (normalized_id := _normalize_tweet_id(tweet.tweet_id))
     }
-    existing_ids: set[str] = set()
+    existing_tweets: dict[str, models.Tweet] = {}
     if incoming_ids:
-        existing_ids = {
-            row[0]
-            for row in db.query(models.Tweet.tweet_id)
+        existing_tweets = {
+            record.tweet_id: record
+            for record in db.query(models.Tweet)
             .filter(models.Tweet.tweet_id.in_(incoming_ids))
             .all()
         }
@@ -363,17 +472,24 @@ def ingest_batch(
         for idx in inspect(engine).get_indexes("tweets")
     )
     stored = 0
+    updated = 0
     seen_ids: set[str] = set()
     for tweet in payload.tweets:
         normalized_id = _normalize_tweet_id(tweet.tweet_id)
         if not normalized_id:
             logger.warning("Skipping tweet without tweet_id")
             continue
-        if normalized_id in existing_ids or normalized_id in seen_ids:
+        if normalized_id in seen_ids:
             logger.debug("Skipping duplicate tweet_id=%s", normalized_id)
             continue
 
         seen_ids.add(normalized_id)
+        existing = existing_tweets.get(normalized_id)
+        if existing is not None:
+            if _update_existing_tweet(existing, tweet):
+                updated += 1
+            continue
+
         author = tweet.author
         metrics = tweet.metrics
         context = tweet.context
@@ -414,17 +530,22 @@ def ingest_batch(
         if result.rowcount and result.rowcount > 0:
             stored += 1
 
-    batch.count = stored
+    batch.count = stored + updated
     db.commit()
 
-    response = {"batchId": batch.id, "storedTweets": stored}
+    response = {
+        "batchId": batch.id,
+        "storedTweets": stored,
+        "updatedTweets": updated,
+    }
 
     logger.info(
-        "Stored batch id=%s reason=%s captured_at=%s tweets=%s",
+        "Stored batch id=%s reason=%s captured_at=%s tweets=%s updated=%s",
         batch.id,
         batch.reason,
         batch.captured_at.isoformat() if batch.captured_at else None,
         stored,
+        updated,
     )
 
     return response

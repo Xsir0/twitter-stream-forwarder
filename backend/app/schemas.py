@@ -10,6 +10,11 @@ class MediaPayload(BaseModel):
     type: str
     src: str
     alt: Optional[str] = None
+    poster: Optional[str] = None
+    duration: Optional[float] = None
+    playback_url: Optional[str] = Field(default=None, alias="playbackUrl")
+
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class MetricsPayload(BaseModel):

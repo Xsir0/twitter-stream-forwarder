@@ -452,14 +452,29 @@
     const mediaBlock = document.createElement('div');
     mediaBlock.className = 'record-media';
     record.media.forEach((item, index) => {
-      const mediaLink = document.createElement('a');
-      mediaLink.href = resolveMediaLinkUrl(item, record.permalink);
-      mediaLink.target = '_blank';
-      mediaLink.rel = 'noreferrer noopener';
-      mediaLink.className = 'media-item';
+      const playbackUrl = resolveMediaPlaybackUrl(item);
+      const canPlayInline = isPlayableVideoMedia(item, playbackUrl);
+      const mediaLink = document.createElement(canPlayInline ? 'div' : 'a');
+      if (!canPlayInline) {
+        mediaLink.href = resolveMediaLinkUrl(item, record.permalink);
+        mediaLink.target = '_blank';
+        mediaLink.rel = 'noreferrer noopener';
+      }
+      mediaLink.className = `media-item${canPlayInline ? ' playable' : ''}`;
 
       const previewUrl = resolveMediaPreviewUrl(item);
-      if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
+      if (canPlayInline) {
+        const video = document.createElement('video');
+        video.src = playbackUrl;
+        video.controls = true;
+        video.preload = 'metadata';
+        video.playsInline = true;
+        if (previewUrl) {
+          video.poster = previewUrl;
+        }
+        video.addEventListener('loadedmetadata', scheduleLayout);
+        mediaLink.appendChild(video);
+      } else if (previewUrl && (item.type === 'image' || item.type === 'gif' || item.poster)) {
         const preview = document.createElement('img');
         preview.src = previewUrl;
         preview.alt = item.alt || `${item.type || 'media'} ${index + 1}`;
@@ -470,13 +485,15 @@
 
       const label = document.createElement('span');
       label.className = 'media-label';
-      label.textContent = `${index + 1}/${record.media.length} · ${item.type || 'media'}${item.alt ? ` · ${item.alt}` : ''}`;
+      const duration = formatMediaDuration(item.duration);
+      label.textContent = `${index + 1}/${record.media.length} · ${item.type || 'media'}${duration ? ` · ${duration}` : ''}${item.alt ? ` · ${item.alt}` : ''}`;
       mediaLink.appendChild(label);
 
-      if (detailed && item.src) {
+      const detailSource = playbackUrl || (isBlobMediaUrl(item.src) ? item.poster : item.src);
+      if (detailed && detailSource) {
         const source = document.createElement('span');
         source.className = 'media-source';
-        source.textContent = item.src;
+        source.textContent = detailSource;
         mediaLink.appendChild(source);
       }
 
@@ -853,11 +870,46 @@
   }
 
   function resolveMediaPreviewUrl(item) {
-    const previewUrl = item.type === 'video' && item.poster ? item.poster : item.src;
+    const previewUrl =
+      (item.type === 'video' || item.type === 'gif') && item.poster ? item.poster : item.src;
     return previewUrl && !isBlobMediaUrl(previewUrl) ? previewUrl : null;
   }
 
+  function resolveMediaPlaybackUrl(item) {
+    const playbackUrl = item?.playbackUrl || item?.playback_url;
+    if (playbackUrl && !isBlobMediaUrl(playbackUrl)) {
+      return playbackUrl;
+    }
+    const src = item?.src;
+    return src && !isBlobMediaUrl(src) && /(?:\.mp4|\.m3u8)(?:\?|$)/i.test(src) ? src : null;
+  }
+
+  function isPlayableVideoMedia(item, playbackUrl) {
+    if (!playbackUrl || !['video', 'gif'].includes(item?.type)) {
+      return false;
+    }
+    return /\.mp4(?:\?|$)/i.test(playbackUrl);
+  }
+
+  function formatMediaDuration(rawDuration) {
+    const duration = Number(rawDuration);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      return '';
+    }
+    const totalSeconds = Math.round(duration);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = String(totalSeconds % 60).padStart(2, '0');
+    return `${minutes}:${seconds}`;
+  }
+
   function resolveMediaLinkUrl(item, fallbackUrl) {
+    const playbackUrl = resolveMediaPlaybackUrl(item);
+    if (playbackUrl) {
+      return playbackUrl;
+    }
+    if (['video', 'gif'].includes(item?.type)) {
+      return fallbackUrl || item?.poster || item?.src || '#';
+    }
     if (item?.src && !isBlobMediaUrl(item.src)) {
       return item.src;
     }

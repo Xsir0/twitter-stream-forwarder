@@ -407,6 +407,24 @@
       return;
     }
 
+    if (hasPotentialVideoMedia(article)) {
+      await waitFor(
+        () => {
+          const video = article.querySelector('video');
+          const posterImage = article.querySelector(
+            'img[src*="tweet_video_thumb"], img[src*="ext_tw_video_thumb"], img[src*="amplify_video_thumb"]'
+          );
+          const poster = video
+            ? normalizeUrl(video.getAttribute('poster') || video.poster || null)
+            : resolveMediaSrc(posterImage);
+          return Boolean(resolveVideoPlaybackUrl(resolveVideoSrc(video), poster));
+        },
+        2200,
+        100
+      ).catch(() => {});
+      return;
+    }
+
     const initialMedia = extractMedia(article);
     if (Array.isArray(initialMedia) && initialMedia.length > 0) {
       return;
@@ -420,6 +438,28 @@
       1800,
       100
     ).catch(() => {});
+  }
+
+  function hasPotentialVideoMedia(article) {
+    if (!article) {
+      return false;
+    }
+
+    return Boolean(
+      article.querySelector(
+        [
+          'div[data-testid="videoPlayer"]',
+          'div[data-testid="videoComponent"]',
+          'div[data-testid="animatedGif"]',
+          'video',
+          'img[src*="tweet_video_thumb"]',
+          'img[src*="ext_tw_video_thumb"]',
+          'img[src*="amplify_video_thumb"]',
+          'img[alt*="视频"]',
+          'img[alt*="Video"]'
+        ].join(', ')
+      )
+    );
   }
 
   function hasPotentialMedia(article) {
@@ -512,7 +552,9 @@
       views: parseCountfromTestId(primaryScope.querySelector('div[data-testid="view"]'))
     };
 
-    const media = extractMedia(primaryScope) || extractMedia(article);
+    // The live node keeps runtime-only video state such as currentSrc and duration.
+    // extractMedia excludes nested tweet nodes, so quoted media is still handled separately.
+    const media = extractMedia(article) || extractMedia(primaryScope);
     const normalizedQuotedDepth = Number.isInteger(quotedDepth) && quotedDepth >= 0 ? quotedDepth : 0;
     const quotedTweet = extractQuotedTweet(article, normalizedQuotedDepth + 1);
 
@@ -1108,20 +1150,83 @@
       media.push(item);
     };
 
-    const imageContainers = article.querySelectorAll(
-      [
-        'div[data-testid="tweetPhoto"]',
-        'div[data-testid="tweetPhoto"] img',
-        'picture img',
-        'div[data-testid="card.wrapper"] img',
-        'div[data-testid="cardThumbnail"]',
-        'div[aria-label="Image"]'
-      ].join(', ')
-    );
+    const videoPosters = collectVideoPosterCandidates(article);
+    const usedVideoPosters = new Set();
+
+    const takeVideoPoster = (preferredUrl) => {
+      const preferredKey = extractVideoMediaKey(preferredUrl);
+      const matching = videoPosters.find((item) => {
+        if (usedVideoPosters.has(item.src)) {
+          return false;
+        }
+        const candidateKey = extractVideoMediaKey(item.src);
+        return preferredKey && candidateKey && preferredKey === candidateKey;
+      });
+      const candidate = matching || videoPosters.find((item) => !usedVideoPosters.has(item.src));
+      if (candidate) {
+        usedVideoPosters.add(candidate.src);
+      }
+      return candidate || null;
+    };
+
+    const videoNodes = Array.from(
+      article.querySelectorAll(
+        'div[data-testid="videoPlayer"] video, div[data-testid="videoComponent"] video, video'
+      )
+    ).filter((video) => isNodeInMediaScope(video, article));
+    videoNodes.forEach((video) => {
+      const src = resolveVideoSrc(video);
+      const nativePoster = normalizeUrl(video.getAttribute('poster') || video.poster || null);
+      const posterCandidate = nativePoster ? null : takeVideoPoster(src);
+      const poster = nativePoster || posterCandidate?.src || null;
+      if (nativePoster) {
+        takeVideoPoster(nativePoster);
+      }
+      const playbackUrl = resolveVideoPlaybackUrl(src, poster);
+      const stableSrc = src || playbackUrl || poster;
+      if (!stableSrc) {
+        return;
+      }
+      const isGif = Boolean(video.closest('div[data-testid="animatedGif"]'));
+      add({
+        type: isGif ? 'gif' : 'video',
+        src: stableSrc,
+        poster,
+        playbackUrl,
+        duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null
+      });
+    });
+
+    videoPosters.forEach((candidate) => {
+      if (usedVideoPosters.has(candidate.src)) {
+        return;
+      }
+      const playbackUrl = resolveVideoPlaybackUrl(null, candidate.src);
+      add({
+        type: candidate.type,
+        src: playbackUrl || candidate.src,
+        poster: candidate.src,
+        playbackUrl,
+        duration: null
+      });
+    });
+
+    const imageContainers = Array.from(
+      article.querySelectorAll(
+        [
+          'div[data-testid="tweetPhoto"]',
+          'div[data-testid="tweetPhoto"] img',
+          'picture img',
+          'div[data-testid="card.wrapper"] img',
+          'div[data-testid="cardThumbnail"]',
+          'div[aria-label="Image"]'
+        ].join(', ')
+      )
+    ).filter((node) => isNodeInMediaScope(node, article));
     imageContainers.forEach((node) => {
       const img = node instanceof HTMLImageElement ? node : node.querySelector?.('img');
       const src = resolveMediaSrc(img || node);
-      if (!src) {
+      if (!src || !isTweetMediaImage(img, src) || isVideoPosterUrl(src, img)) {
         return;
       }
       add({
@@ -1131,37 +1236,112 @@
       });
     });
 
-    const videoNodes = article.querySelectorAll(
-      'div[data-testid="videoPlayer"] video, div[data-testid="videoComponent"] video, video'
-    );
-    videoNodes.forEach((video) => {
-      const src = resolveVideoSrc(video);
-      if (!src) {
-        return;
-      }
-      const isGif = Boolean(video.closest('div[data-testid="animatedGif"]'));
-      add({
-        type: isGif ? 'gif' : 'video',
-        src,
-        poster: normalizeUrl(video.getAttribute('poster') || video.poster || null),
-        duration: Number.isFinite(video.duration) ? video.duration : null
-      });
-    });
-
-    const gifImages = article.querySelectorAll('img[src*="tweet_video"], img[src*="animated_gif"]');
-    gifImages.forEach((img) => {
-      const src = resolveMediaSrc(img);
-      if (!src) {
-        return;
-      }
-      add({
-        type: 'gif',
-        src,
-        alt: img.getAttribute('alt') || null
-      });
-    });
-
     return media.length > 0 ? media : null;
+  }
+
+  function collectVideoPosterCandidates(article) {
+    const candidates = [];
+    const seen = new Set();
+    const nodes = Array.from(
+      article.querySelectorAll(
+        [
+          'img[src*="tweet_video_thumb"]',
+          'img[src*="ext_tw_video_thumb"]',
+          'img[src*="amplify_video_thumb"]',
+          'img[src*="animated_gif"]',
+          'img[alt*="视频"]',
+          'img[alt*="Video"]'
+        ].join(', ')
+      )
+    ).filter((node) => isNodeInMediaScope(node, article));
+
+    nodes.forEach((img) => {
+      const src = resolveMediaSrc(img);
+      if (!src || seen.has(src) || !isVideoPosterUrl(src, img)) {
+        return;
+      }
+      seen.add(src);
+      candidates.push({
+        type: /tweet_video_thumb|animated_gif/i.test(src) ? 'gif' : 'video',
+        src
+      });
+    });
+
+    return candidates;
+  }
+
+  function isVideoPosterUrl(url, element) {
+    const alt = element?.getAttribute?.('alt') || '';
+    return Boolean(
+      /(?:tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|animated_gif)/i.test(url || '') ||
+        /视频|\bvideo\b/i.test(alt)
+    );
+  }
+
+  function isTweetMediaImage(img, src) {
+    if (!src) {
+      return false;
+    }
+    if (/profile_images|emoji|abs-0\.twimg\.com/i.test(src)) {
+      return false;
+    }
+    if (img?.closest?.('[data-testid="Tweet-User-Avatar"], [data-testid="UserAvatar-Container"]')) {
+      return false;
+    }
+    return true;
+  }
+
+  function isNodeInMediaScope(node, scope) {
+    const rootArticle = scope?.matches?.('article[data-testid="tweet"]')
+      ? scope
+      : scope?.closest?.('article[data-testid="tweet"]');
+    if (!rootArticle) {
+      return true;
+    }
+    return node?.closest?.('article[data-testid="tweet"]') === rootArticle;
+  }
+
+  function extractVideoMediaKey(url) {
+    if (!url || typeof url !== 'string') {
+      return null;
+    }
+    const match = url.match(
+      /(?:amplify_video(?:_thumb)?|ext_tw_video(?:_thumb)?|tweet_video(?:_thumb)?)\/([^/?]+)/i
+    );
+    return match?.[1]?.replace(/\.[a-z0-9]+$/i, '') || null;
+  }
+
+  function resolveVideoPlaybackUrl(src, poster) {
+    if (src && !src.startsWith('blob:') && isLikelyVideoPlaybackUrl(src)) {
+      return src;
+    }
+
+    const tweetVideoMatch = poster?.match(/tweet_video_thumb\/([^/?]+?)(?:\.[a-z0-9]+)?(?:\?|$)/i);
+    if (tweetVideoMatch?.[1]) {
+      return `https://video.twimg.com/tweet_video/${tweetVideoMatch[1]}.mp4`;
+    }
+
+    const mediaKey = extractVideoMediaKey(poster) || extractVideoMediaKey(src);
+    if (!mediaKey || typeof performance?.getEntriesByType !== 'function') {
+      return null;
+    }
+
+    const candidates = performance
+      .getEntriesByType('resource')
+      .map((entry) => (typeof entry?.name === 'string' ? entry.name : ''))
+      .filter(
+        (url) =>
+          url.includes('video.twimg.com') &&
+          url.includes(mediaKey) &&
+          isLikelyVideoPlaybackUrl(url)
+      )
+      .sort((left, right) => Number(/\.mp4(?:\?|$)/i.test(right)) - Number(/\.mp4(?:\?|$)/i.test(left)));
+
+    return candidates[0] || null;
+  }
+
+  function isLikelyVideoPlaybackUrl(url) {
+    return typeof url === 'string' && /(?:\.mp4|\.m3u8)(?:\?|$)/i.test(url);
   }
 
   function isPromotedArticle(article) {

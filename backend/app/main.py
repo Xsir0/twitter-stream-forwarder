@@ -396,7 +396,9 @@ def ingest_batch(
             quotes=metrics.quotes if metrics else None,
             likes=metrics.likes if metrics else None,
             views=metrics.views if metrics else None,
-            media=json.dumps([item.model_dump(exclude_none=True) for item in media])
+            media=json.dumps(
+                [item.model_dump(exclude_none=True, by_alias=True) for item in media]
+            )
             if media
             else None,
             quoted_tweet=json.dumps(tweet.quoted_tweet)

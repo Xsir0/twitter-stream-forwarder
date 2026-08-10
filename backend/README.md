@@ -80,6 +80,6 @@ Web 页面通过同源请求直接调用后端接口，不依赖 `chrome.runtime
 ## 开发提示
 
 - 如需重新建表，可删除 `backend/data/ingest.db` 后重新启动服务。
-- 插件推送中未映射到结构化字段的数据会以 JSON 字符串形式存储（如媒体列表、被引用推文）。
+- 插件推送中的媒体列表和被引用推文会以 JSON 字符串形式存储；视频媒体可包含 `poster`、`duration` 与 `playbackUrl`，供存档页预览或播放。
 - 推送日志会写入 `backend/logs/ingest.log`（容器内 `/app/logs/ingest.log`），用于记录成功的推送与删除操作。
 - 历史页现在可以直接组合筛选条件并导出 CSV / NDJSON，更适合做手工复核或脚本二次处理。
